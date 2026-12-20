@@ -51,7 +51,7 @@ Alternatives considered:
 ## Platforms
 
 1. **Linux** is the primary target.
-2. **macOS** comes second. Continuous integration builds and tests it from the start, so that Linux-only assumptions do not build up.
+2. **macOS** comes second. Continuous integration (GitHub Actions) builds and tests it from the start, so that Linux-only assumptions do not build up.
 3. **Windows** may never be supported. Platform-specific code stays in `netwalk-session`, but no other effort is made for it.
 
 ## Workspace
@@ -77,7 +77,9 @@ Two consequences are worth protecting:
 
 This is a strong guardrail, not a proof. A contributor could still add `extern crate std` or an impure dependency, so new core dependencies deserve scrutiny. Tests may use the standard library.
 
-A throwaway prototype confirmed that the approach works, and that reading the clock fails to compile. It used `rand_chacha`, so its replacement, `chacha20`, still has to be confirmed to build this way.
+A throwaway prototype confirmed that the approach works, and that reading the clock fails to compile. The workspace repeats the check with `chacha20`, which replaces the prototype's `rand_chacha`: it builds in the core, and a test pins its ChaCha8 output for a given key and stream.
+
+Continuous integration also builds the core for `thumbv7m-none-eabi`, a target that ships no `std`. A dependency that quietly requires `std` therefore fails the build instead of passing on the development machine.
 
 ## Core
 
@@ -536,7 +538,7 @@ The PRD's self-test, generating puzzles and playing the solver's solutions, runs
 The code should teach as well as work. Prefer clear names, small functions, and plain data types over clever ones.
 
 - Use the 2024 edition, `rustfmt` defaults, and Clippy's pedantic lints. Warnings fail the build in continuous integration.
-- Forbid `unsafe` code throughout the workspace.
+- Forbid `unsafe` code throughout the workspace. Lint levels live in the workspace manifest, and every crate inherits them.
 - Introduce a trait only when there are two real implementations, or when a test needs one.
 - Avoid macros of our own, and explicit lifetimes where an owned value would do.
 - Document every public item. Comments explain why, not what.

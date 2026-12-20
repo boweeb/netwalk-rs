@@ -3,7 +3,7 @@
 A from-scratch Rust implementation of NetWalk, a single-player puzzle game. A server sits in a grid of cable pieces that are in the right places but may be turned the wrong way. Rotate pieces until every one is connected to the server.
 
 > [!NOTE]
-> This project is in design. There is no code yet.
+> This project is in early development. The workspace and its checks are in place, but there is no game yet.
 
 ## Highlights
 
@@ -17,6 +17,16 @@ A from-scratch Rust implementation of NetWalk, a single-player puzzle game. A se
 
 - Linux or macOS
 - A terminal with 24-bit or 256-color support and a [Nerd Font](https://www.nerdfonts.com/). Development targets Ghostty with FiraCode Nerd Font.
+
+## Development
+
+The Rust toolchain is the current stable release. Before sending a change, run what continuous integration runs:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
 
 ## Documentation
 
