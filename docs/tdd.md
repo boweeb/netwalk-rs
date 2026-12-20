@@ -266,6 +266,8 @@ The runner is part of `netwalk-session`. It drives the session with an internal 
 - **An action with its time**, and whether it should be refused. They travel together, because sending them separately could stamp an action with the wrong time and make results vary between runs.
 - **An expectation.** The session checks it against the game itself. The runner could not do so reliably from outside, because state updates may be skipped.
 
+An action with no time happens at the time of the step before it, or at the starting snapshot's time for the first. The runner resolves this and sends the session a concrete time. When a step fails, playback stops there. The report shows the game as a snapshot, using a resumed copy when the game is paused, because a paused game cannot be saved.
+
 Playback runs at full speed by default. `--pace` sets a delay between actions. `--watch` shows the script in the terminal frontend, embedded as an observer, and uses a moderate pace unless one is given. Closing that display does not stop the script: it finishes at full speed and reports as usual, because an observer must never affect the result.
 
 `netwalk run` exits with 0 if the script passes, 1 if an expectation fails or an action is unexpectedly refused, and 2 if the input is invalid. A failure prints the script's line number and a snapshot of the game.
