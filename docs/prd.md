@@ -64,8 +64,8 @@ The server is never on the edge of the grid, even when the board wraps. Within t
 - Each quarter-turn is one move, so a half-turn costs two.
 - Only rotations that change a piece's orientation count. Rotating a four-way piece does nothing and costs nothing.
 - Marking, locking, and bulk annotation actions are free.
-- Trying to rotate a locked piece does nothing and costs nothing.
-- Empty cells cannot be rotated or marked. Trying to does nothing and costs nothing.
+- Trying to rotate a locked piece is refused. Nothing changes and it costs nothing. The interface may tell the player why, and a script can state that it expects the refusal.
+- Empty cells cannot be rotated or marked. Trying to is refused in the same way.
 - Undoing a rotation refunds its move.
 
 ### Structural Invariant
@@ -215,7 +215,7 @@ The interface should be expressible as plain messages, so that it can also be se
 A **session** is one running instance of the game core. It may play many games in a row, such as during a long test. Clients connect to a session in one of two roles:
 
 - **Interactive:** sends actions and controls the session. There is at most one at a time, whether it is a frontend or a script.
-- **Observer:** watches passively, like a network tap. Any number may attach or leave at any time.
+- **Observer:** watches passively, like a network tap. Any number may attach or leave at any time, up to a generous limit that protects the host from runaway programs. Attaching past the limit is refused.
 
 Observers are mainly a development aid. Examples include watching a headless test graphically while it runs, or comparing how different frontends display the same game.
 
@@ -243,7 +243,7 @@ The messages are the same however they travel:
 - **Local (default):** an inter-process channel provided by the operating system, such as a Unix domain socket or a named pipe. Only the user running the session can connect.
 - **Network (opt-in):** for clients on other machines, and for those that cannot use a local channel, such as browsers. It accepts connections only from the same machine unless configured otherwise. Every connection must be authenticated, even from the same machine, because any website open in a browser can attempt one.
 
-The local channel is always available, so an observer can attach to any running session without planning ahead. If the channel cannot be opened, the session warns and continues without it, unless the channel was explicitly requested, in which case it stops with an error. Each session has its own channel, and running sessions can be listed.
+The local channel is opened by default, so an observer can attach to any running session without planning ahead. If it cannot be opened, the session warns and continues without it, and that session cannot be attached to. When the channel was explicitly requested, the session stops with an error instead. Each session has its own channel, and running sessions can be listed.
 
 ## Snapshots and Replays
 
@@ -300,7 +300,7 @@ expect moves 2
 - **Times:** elapsed play time since the start of the game, excluding pauses. An action without a time happens immediately after the previous one.
 - **Expectations:** a script can state what should be true at any point, such as whether a piece is live, how many moves have been made, or whether the game is won. A failed expectation reports the line and shows a snapshot.
 - **Playback:** can run headless at full speed, or visibly at an adjustable pace. The same replay always gives the same result.
-- **Recording:** a setting that writes every action to a file as it happens, so that a crash loses nothing. It is off by default. A recording always covers the game from its first action, even if recording is turned on partway through. Otherwise, a later undo could reach back past the start of the file.
+- **Recording:** a setting that writes every action that changes the game to a file as it happens, so that a program crash loses at most the action in progress. Refused attempts and actions that change nothing are not recorded, because replaying without them gives the same game. It is off by default. A recording always covers the game from its first action, even if recording is turned on partway through. Otherwise, a later undo could reach back past the start of the file.
 - **Scores:** playback never enters the high scores.
 
 Scripts run as data, with no need to rebuild the game.

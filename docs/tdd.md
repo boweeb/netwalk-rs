@@ -243,7 +243,7 @@ After each change, the session places the latest visible state in a single share
 
 The session does the same small amount of work whether there are no observers or many. Slow observers skip updates, which is the behavior the PRD asks for. When nothing changes, the state is published once per second.
 
-Observers are capped at a fixed number, so that a misbehaving program cannot exhaust the host's threads. Connections that have not finished their greeting have a separate cap and a deadline. The observer cap does not apply to the interactive client. The cap on unfinished greetings applies to every socket connection, because a client's role is unknown until it greets, so a remote player may have to wait for the greeting deadline. An embedded frontend is affected by neither.
+Observers are capped at a fixed number, so that a misbehaving program cannot exhaust the host's threads. Connections that have not finished their greeting have a separate cap and a deadline. An observer over the cap is told so in a refusal that names the limit, and is then disconnected. The cap is a constant, not a setting, and a refused attach changes nothing for anyone else. The observer cap does not apply to the interactive client. The cap on unfinished greetings applies to every socket connection, because a client's role is unknown until it greets, so a remote player may have to wait for the greeting deadline. An embedded frontend is affected by neither.
 
 ### Scripts and Playback
 
@@ -279,7 +279,7 @@ Messages are JSON, one per line. This can be inspected with ordinary tools and i
 ```
 
 - **The client speaks first.** Until a valid greeting arrives, the session sends nothing except a refusal that gives the reason.
-- **Every request gets one reply**, either accepted or refused, matched by `id`. An accepted reply lists the events it caused, and gives the number of the first update that includes its effect, because replies and updates travel separately.
+- **Every request gets one reply**, either accepted or refused, matched by `id`. An `id` belongs to one connection and is not remembered afterward. If a connection is lost, the session does not resend replies or recognize a repeated `id`. A reconnecting client compares its last action with the next update, which carries the complete visible state (status, moves, annotations, and the board unless paused), and decides from that whether the action took effect before sending it again. Some actions cannot be told apart this way, such as pausing while already paused, and repeating them is harmless. An accepted reply lists the events it caused, and gives the number of the first update that includes its effect, because replies and updates travel separately.
 - **Snapshots are a request.** The reply contains the snapshot text, and the client decides where to save it. The request is refused whenever updates omit the board, which includes while generating.
 - **Updates carry the complete visible state** and a sequence number. All clients receive the same updates. While paused, the board is absent.
 - **The board is sent as rows of text**, using snapshot notation for pieces and parallel rows for liveness and annotations. This keeps large boards compact.
@@ -335,7 +335,7 @@ WebSocket, because browsers support it. It carries the same messages. It is off 
 
 Listening only on the local machine is not sufficient protection: any website open in the player's browser can attempt to connect to a local port, and so can other users on the machine. Therefore:
 
-- **A token is always required**, even from the same machine. It is random, created per session, and sent in the greeting, because browser scripts cannot set WebSocket headers.
+- **A token is always required**, even from the same machine. It is random, created per session, and sent in the greeting, because browser scripts cannot set WebSocket headers. The session writes it to a file next to its local socket, in the owner-only directory described above, with access for that user only. It also prints it once to the real standard error, before a frontend takes the terminal, and never logs it. The file is removed when the session exits, and stale ones are removed with dead sockets. If the directory fails its checks, the network transport does not start, because the token would have nowhere safe to go. The player or a launcher script passes the token to the client, so only someone who could already reach the local socket can obtain it.
 - **The browser's `Origin` header is checked** against an allowed list. Clients that are not browsers send no such header, and rely on the token alone.
 - **The first version accepts connections only from the same machine.** Remote use goes through an SSH tunnel. Listening more widely would expose the token and the game in plain text, so it waits for a decision on encryption.
 
@@ -373,7 +373,7 @@ Locations follow the XDG conventions on both Linux and macOS:
 - **High scores are read, changed, and written while holding their lock**, because two sessions can finish at once. Each entry gets the player name from the host's settings file and the date from its system clock. Entries are keyed by level identifier and packed level rules, so changing a level's rules starts a new table without deleting the old one.
 - **A suspended game is a replay.** Restoring it plays the log through the core, which rebuilds the undo history with no separate save format. The restored game is always paused. It starts from the stored snapshot, so a new generator version does not break it. A different rules version does, and the file is then set aside. It is deleted only after the game is won or replaced.
 - **Only one session may use the suspended slot.** The first takes its lock and holds it. Later ones can play, but warn at startup that they cannot restore or suspend a game.
-- **Recordings are written one whole line at a time** as actions happen. Turning recording on partway through a game first writes the starting position and every action so far. A program crash loses nothing, although a power failure could lose the last few lines. If writing fails, recording stops with a warning and the game continues.
+- **Recordings are written one whole line at a time** as actions happen. The session applies an action, then writes its line straight to the file with no buffering that outlives the call, before it handles the next message. The write is the commit point: a program crash loses at most the one action that was being applied, and a recording that ends in a partial line is read up to the last whole line. A power failure could lose the last few lines, because the file is not synced after every action. Only actions that change the game are written, because refused attempts and no-ops leave the game as it was. Turning recording on partway through a game first writes the starting position and every action so far. If writing fails, recording stops with a warning and the game continues.
 
 Command-line options override the settings file, which overrides the defaults.
 
@@ -557,9 +557,18 @@ The protocol types are designed in step 4, because the embedded frontend already
 
 ## Settled Decisions
 
+These cover the first release. The open questions are listed [after the table](#open-questions).
+
 | Decision | Choice | Why |
 |---|---|---|
 | Old puzzle codes after a generator change | Refused | Supporting them would mean keeping every old generator and solver working. The cost is that codes in old high scores stop being playable |
 | Puzzle code that matches no known level | Scored, not ranked | A table needs a level to belong to. A player who cares can define a custom level |
 | Maximum board size | 64×64 | Raising it later breaks nothing, but lowering it would. It is a cap, not a promise that a unique board of that size can be generated |
 | Publishing interval when idle | Once per second | It is cheap, and observers catch up quickly. It is a constant, not a setting |
+
+### Open Questions
+
+| Question | Why it is open |
+|---|---|
+| Toolkit for the graphical frontend | Decided in its own task, after the terminal frontend exists |
+| Encryption for network access beyond the local machine | The first version accepts only the same machine, so remote use goes through an SSH tunnel |
