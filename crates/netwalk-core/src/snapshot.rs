@@ -24,6 +24,8 @@ pub enum TakeError {
     Paused,
     /// A puzzle code must be one line without surrounding spaces.
     BadPuzzleCode,
+    /// Par is at least one, because no puzzle starts solved.
+    ZeroPar,
 }
 
 impl fmt::Display for TakeError {
@@ -31,8 +33,9 @@ impl fmt::Display for TakeError {
         f.write_str(match self {
             TakeError::Paused => "a paused game cannot be saved",
             TakeError::BadPuzzleCode => {
-                "a puzzle code must be one non-empty line without surrounding spaces"
+                "a puzzle code must be one non-empty line of printable text without surrounding spaces"
             }
+            TakeError::ZeroPar => "par must be at least 1",
         })
     }
 }
@@ -79,6 +82,10 @@ pub enum ParseErrorKind {
     MarkOnEmptyCell(Pos),
     /// A piece has more than one mark.
     DuplicateMark(Pos),
+    /// The puzzle code has control characters.
+    InvalidPuzzleCode,
+    /// A line has text after a keyword that takes none.
+    UnexpectedValue(&'static str),
 }
 
 /// A snapshot that could not be read, with the line to blame.
@@ -99,12 +106,15 @@ impl fmt::Display for ParseError {
         match &self.kind {
             ParseErrorKind::ExpectedHeader => write!(f, "expected `snapshot {FORMAT_VERSION}`"),
             ParseErrorKind::UnsupportedVersion(version) => {
+                let version = version.escape_debug();
                 write!(
                     f,
                     "snapshot version `{version}` is not supported; expected {FORMAT_VERSION}"
                 )
             }
-            ParseErrorKind::UnknownLine(text) => write!(f, "unrecognized line `{text}`"),
+            ParseErrorKind::UnknownLine(text) => {
+                write!(f, "unrecognized line `{}`", text.escape_debug())
+            }
             ParseErrorKind::Duplicate(keyword) => write!(f, "`{keyword}` appears more than once"),
             ParseErrorKind::Missing(keyword) => write!(f, "`{keyword}` is missing"),
             ParseErrorKind::MissingValue(keyword) => write!(f, "`{keyword}` needs a value"),
@@ -118,11 +128,17 @@ impl fmt::Display for ParseError {
                     "this row has {actual} cells, but the first has {expected}"
                 )
             }
-            ParseErrorKind::UnknownGlyph(glyph) => write!(f, "`{glyph}` is not a piece"),
+            ParseErrorKind::UnknownGlyph(glyph) => {
+                write!(f, "`{}` is not a piece", glyph.escape_debug())
+            }
             ParseErrorKind::Board(error) => write!(f, "{error}"),
             ParseErrorKind::MarkOutsideBoard(pos) => write!(f, "{pos} is not on the board"),
             ParseErrorKind::MarkOnEmptyCell(pos) => write!(f, "there is no piece at {pos} to mark"),
             ParseErrorKind::DuplicateMark(pos) => write!(f, "{pos} is marked more than once"),
+            ParseErrorKind::InvalidPuzzleCode => {
+                write!(f, "the puzzle code has control characters")
+            }
+            ParseErrorKind::UnexpectedValue(keyword) => write!(f, "`{keyword}` takes no value"),
         }
     }
 }
@@ -158,9 +174,10 @@ impl Snapshot {
         if game.status() == Status::Paused {
             return Err(TakeError::Paused);
         }
-        if puzzle.is_some_and(|code| {
-            code.is_empty() || code.trim() != code || code.contains(['\n', '\r'])
-        }) {
+        if par == Some(0) {
+            return Err(TakeError::ZeroPar);
+        }
+        if puzzle.is_some_and(|code| !printable_code(code)) {
             return Err(TakeError::BadPuzzleCode);
         }
         let marks = game
@@ -398,6 +415,9 @@ impl Parser {
                 }
                 "par" => {
                     let par = number_or(value, number, "par")?;
+                    if par == 0 {
+                        return fail(number, ParseErrorKind::InvalidNumber("par"));
+                    }
                     once(&mut self.par, number, "par", par)?;
                 }
                 "time" => match PlayTime::parse(value) {
@@ -408,9 +428,15 @@ impl Parser {
                     if value.is_empty() {
                         return fail(number, ParseErrorKind::MissingValue("puzzle"));
                     }
+                    if !printable_code(value) {
+                        return fail(number, ParseErrorKind::InvalidPuzzleCode);
+                    }
                     once(&mut self.puzzle, number, "puzzle", value.to_string())?;
                 }
                 "board" => {
+                    if !value.is_empty() {
+                        return fail(number, ParseErrorKind::UnexpectedValue("board"));
+                    }
                     let mut rows = Vec::new();
                     while let Some(&(row_number, row)) = lines.peek() {
                         if !row.starts_with(char::is_whitespace) || row.trim().is_empty() {
@@ -426,21 +452,7 @@ impl Parser {
                 "tentative" => {
                     self.marks_line(number, "tentative", value, Annotation::Tentative)?;
                 }
-                "not" => {
-                    let Some(rest) = value.strip_prefix("live") else {
-                        return fail(number, ParseErrorKind::UnknownLine(raw.trim().to_string()));
-                    };
-                    if core::mem::replace(&mut self.seen_not_live, true) {
-                        return fail(number, ParseErrorKind::Duplicate("not live"));
-                    }
-                    // Only checked for syntax, because liveness is recomputed on load.
-                    for token in rest.split_whitespace() {
-                        position(token).ok_or(ParseError {
-                            line: number,
-                            kind: ParseErrorKind::InvalidPosition,
-                        })?;
-                    }
-                }
+                "not" => self.not_live_line(number, raw, value)?,
                 _ => return fail(number, ParseErrorKind::UnknownLine(raw.trim().to_string())),
             }
         }
@@ -448,6 +460,27 @@ impl Parser {
             return fail(total + 1, ParseErrorKind::ExpectedHeader);
         }
         self.finish(total + 1)
+    }
+
+    /// The `not live` line is only checked for syntax, because liveness is
+    /// recomputed on load.
+    fn not_live_line(&mut self, number: usize, raw: &str, value: &str) -> Result<(), ParseError> {
+        let Some(rest) = value
+            .strip_prefix("live")
+            .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        else {
+            return fail(number, ParseErrorKind::UnknownLine(raw.trim().to_string()));
+        };
+        if core::mem::replace(&mut self.seen_not_live, true) {
+            return fail(number, ParseErrorKind::Duplicate("not live"));
+        }
+        for token in rest.split_whitespace() {
+            position(token).ok_or(ParseError {
+                line: number,
+                kind: ParseErrorKind::InvalidPosition,
+            })?;
+        }
+        Ok(())
     }
 
     fn header(number: usize, raw: &str) -> Result<(), ParseError> {
@@ -555,6 +588,12 @@ impl Parser {
             puzzle: self.puzzle,
         })
     }
+}
+
+/// A puzzle code is one trimmed line with no control characters, so that
+/// printing it cannot manipulate a terminal.
+fn printable_code(code: &str) -> bool {
+    !code.is_empty() && code.trim() == code && !code.chars().any(char::is_control)
 }
 
 fn number_or(value: &str, line: usize, keyword: &'static str) -> Result<u32, ParseError> {
@@ -815,6 +854,47 @@ not live 0,0 1,0
             error(&text),
             (10, ParseErrorKind::UnknownLine("┌┼┘".into()))
         );
+    }
+
+    #[test]
+    fn snapshot_syntax_is_strict() {
+        assert_eq!(
+            error(&EXAMPLE.replace("board\n", "board extra\n")),
+            (7, ParseErrorKind::UnexpectedValue("board"))
+        );
+        assert_eq!(
+            error(&EXAMPLE.replace("not live", "not livex")),
+            (13, ParseErrorKind::UnknownLine("not livex 0,0 1,0".into()))
+        );
+        assert_eq!(
+            error(&EXAMPLE.replace("par 2", "par 0")),
+            (6, ParseErrorKind::InvalidNumber("par"))
+        );
+        assert_eq!(
+            error(&EXAMPLE.replace("par 2", "puzzle a\u{1b}[2Jb")),
+            (6, ParseErrorKind::InvalidPuzzleCode)
+        );
+    }
+
+    #[test]
+    fn taking_rejects_zero_par_and_control_characters() {
+        let game = Snapshot::parse(EXAMPLE).unwrap().into_game().unwrap();
+
+        assert_eq!(
+            Snapshot::take(&game, Some(0), None),
+            Err(TakeError::ZeroPar)
+        );
+        assert_eq!(
+            Snapshot::take(&game, None, Some("a\u{1b}b")),
+            Err(TakeError::BadPuzzleCode)
+        );
+    }
+
+    #[test]
+    fn error_messages_escape_control_characters() {
+        let error = Snapshot::parse(&EXAMPLE.replace("par 2", "\u{1b}[2J")).unwrap_err();
+
+        assert!(!error.to_string().contains('\u{1b}'));
     }
 
     fn arb_snapshot_text() -> impl Strategy<Value = (String, Snapshot)> {

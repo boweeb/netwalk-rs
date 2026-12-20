@@ -192,6 +192,7 @@ The PRD leaves the exact syntax to the implementation. This design adds to its e
 - **Snapshot lines are keyword-first.** After `snapshot 1`, the lines `wrap`, `server`, `moves`, `time`, `par`, `puzzle`, and `board` each appear at most once, in any order, and `wrap`, `server`, and `board` are required. Missing `moves` and `time` mean zero. `locked` and `tentative` may repeat and list several positions each. Blank lines are ignored.
 - **Board rows are indented, and `·` is an empty cell.** Rows are the lines that follow `board` and start with whitespace. A blank line ends the board.
 - **`not live` is checked for syntax and then ignored**, because liveness is always recomputed.
+- **`par` is at least one**, and `board` takes no value. A puzzle code may not contain control characters, and error messages escape them, so that printing a snapshot's text cannot drive a terminal.
 - **The `puzzle` line keeps the code as written**, trimmed. Decoding arrives with puzzle codes.
 - **Snapshots can be embedded** between `start snapshot` and `end snapshot`, so that recordings and suspended games are single files. When a script names a file instead, the session reads it and passes its text to the core.
 - **Times and move counts continue from the starting snapshot**, instead of restarting at zero.

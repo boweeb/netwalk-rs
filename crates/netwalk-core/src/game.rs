@@ -146,6 +146,8 @@ pub enum RestoreError {
     OutsideBoard(Pos),
     /// A mark names a cell with no piece.
     EmptyCell(Pos),
+    /// A piece has more than one mark.
+    DuplicateMark(Pos),
 }
 
 impl fmt::Display for RestoreError {
@@ -153,6 +155,7 @@ impl fmt::Display for RestoreError {
         match self {
             RestoreError::OutsideBoard(pos) => write!(f, "{pos} is not on the board"),
             RestoreError::EmptyCell(pos) => write!(f, "there is no piece at {pos} to mark"),
+            RestoreError::DuplicateMark(pos) => write!(f, "{pos} is marked more than once"),
         }
     }
 }
@@ -174,7 +177,8 @@ pub struct Logged {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Step {
     /// A rotation, to be turned back the other way for a refund.
-    Rotated { pos: Pos, turn: Turn },
+    /// `counted` is false when the move count was already at its maximum, so undo must not refund.
+    Rotated { pos: Pos, turn: Turn, counted: bool },
     /// Marks as they were, by cell index. A bulk action is one step.
     Marked(Vec<(usize, Annotation)>),
 }
@@ -223,8 +227,10 @@ impl Game {
             if board.piece_at(pos).is_none() {
                 return Err(RestoreError::EmptyCell(pos));
             }
-            if let Some(slot) = annotations.get_mut(index) {
-                *slot = mark;
+            match annotations.get_mut(index) {
+                Some(slot) if *slot == Annotation::None => *slot = mark,
+                Some(_) => return Err(RestoreError::DuplicateMark(pos)),
+                None => {}
             }
         }
         Ok(Game::from_parts(board, annotations, moves, elapsed))
@@ -371,8 +377,9 @@ impl Game {
             return Ok(Vec::new());
         }
         self.board.rotate(pos, turn);
+        let counted = self.moves < u32::MAX;
         self.moves = self.moves.saturating_add(1);
-        self.undo.push(Step::Rotated { pos, turn });
+        self.undo.push(Step::Rotated { pos, turn, counted });
         let mut events = vec![Event::Rotated { pos, turn }];
         events.extend(self.refresh_liveness());
         Ok(events)
@@ -440,9 +447,9 @@ impl Game {
         };
         let mut events = vec![Event::Undone];
         match step {
-            Step::Rotated { pos, turn } => {
+            Step::Rotated { pos, turn, counted } => {
                 self.board.rotate(pos, turn.inverse());
-                self.moves = self.moves.saturating_sub(1);
+                self.moves = self.moves.saturating_sub(u32::from(counted));
                 events.extend(self.refresh_liveness());
             }
             Step::Marked(previous) => {
@@ -488,6 +495,7 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::piece::Piece;
     use crate::testing::{arb_board, board_from_glyphs};
     use proptest::prelude::*;
 
@@ -522,6 +530,11 @@ mod tests {
         );
         assert_eq!(game.moves(), 1);
         assert_eq!(game.elapsed(), at(1500));
+        // The corner at 0,0 was a lone south side; a left turn opens east.
+        assert_eq!(
+            game.board().piece_at(Pos::new(0, 0)),
+            Piece::from_bits(0b0010).ok()
+        );
     }
 
     #[test]
@@ -852,6 +865,31 @@ mod tests {
         game.apply(left(0, 0), at(1)).unwrap();
 
         assert_eq!(game.moves(), u32::MAX);
+    }
+
+    #[test]
+    fn undoing_at_the_saturated_move_count_restores_it() {
+        let board = example().board().clone();
+        let mut game = Game::restore(board, &[], u32::MAX, PlayTime::ZERO).unwrap();
+        game.apply(left(0, 0), at(1)).unwrap();
+
+        game.apply(Action::Undo, at(2)).unwrap();
+
+        assert_eq!(game.moves(), u32::MAX);
+    }
+
+    #[test]
+    fn restoring_rejects_two_marks_on_one_piece() {
+        let board = example().board().clone();
+        let marks = [
+            (Pos::new(0, 0), Annotation::Locked),
+            (Pos::new(0, 0), Annotation::Tentative),
+        ];
+
+        assert_eq!(
+            Game::restore(board, &marks, 0, PlayTime::ZERO),
+            Err(RestoreError::DuplicateMark(Pos::new(0, 0)))
+        );
     }
 
     fn arb_action() -> impl Strategy<Value = Action> {
