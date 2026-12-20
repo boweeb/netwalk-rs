@@ -12,6 +12,7 @@ extern crate std;
 pub mod board;
 pub mod game;
 pub mod piece;
+pub mod snapshot;
 #[cfg(test)]
 mod testing;
 pub mod time;
@@ -19,6 +20,7 @@ pub mod time;
 pub use board::{Board, BoardError, Liveness, MAX_SIZE, MIN_SIZE, Pos};
 pub use game::{Action, Annotation, Event, Game, Logged, Refusal, RestoreError, Status};
 pub use piece::{Piece, PieceError, Side, Turn};
+pub use snapshot::{ParseError, ParseErrorKind, Snapshot, TakeError};
 pub use time::{PlayTime, TimeError};
 
 // The generator's source of randomness. Only tests use it so far.

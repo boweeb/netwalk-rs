@@ -189,6 +189,10 @@ Snapshots and replays are parsed in the core, which takes and returns strings. R
 The PRD leaves the exact syntax to the implementation. This design adds to its examples:
 
 - **Times allow up to three decimal places** and are always written with three. Rounding to tenths would change scores on replay.
+- **Snapshot lines are keyword-first.** After `snapshot 1`, the lines `wrap`, `server`, `moves`, `time`, `par`, `puzzle`, and `board` each appear at most once, in any order, and `wrap`, `server`, and `board` are required. Missing `moves` and `time` mean zero. `locked` and `tentative` may repeat and list several positions each. Blank lines are ignored.
+- **Board rows are indented, and `·` is an empty cell.** Rows are the lines that follow `board` and start with whitespace. A blank line ends the board.
+- **`not live` is checked for syntax and then ignored**, because liveness is always recomputed.
+- **The `puzzle` line keeps the code as written**, trimmed. Decoding arrives with puzzle codes.
 - **Snapshots can be embedded** between `start snapshot` and `end snapshot`, so that recordings and suspended games are single files. When a script names a file instead, the session reads it and passes its text to the core.
 - **Times and move counts continue from the starting snapshot**, instead of restarting at zero.
 - **A `rules` line records the version of the game rules.** Recordings and suspended games always include it. A handwritten script may omit it, which means the current version. The generator version does not cover a change to how moves or wins work.

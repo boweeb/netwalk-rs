@@ -262,7 +262,7 @@ snapshot 1
 wrap no
 server 1,1
 moves 0
-time 0:00.0
+time 0:00.000
 par 2
 board
   ╷┘╷
