@@ -1,9 +1,11 @@
 ---
 id: TASK-0002
 title: 'Effort: Rules'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-20T19:25:54Z'
+updated_date: '2026-12-20T21:04:54Z'
 labels:
   - effort
 dependencies:

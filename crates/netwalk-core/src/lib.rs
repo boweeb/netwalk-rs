@@ -5,6 +5,18 @@
 
 #![no_std]
 
+extern crate alloc;
+#[cfg(test)]
+extern crate std;
+
+pub mod board;
+pub mod piece;
+#[cfg(test)]
+mod testing;
+
+pub use board::{Board, BoardError, Liveness, MAX_SIZE, MIN_SIZE, Pos};
+pub use piece::{Piece, PieceError, Side, Turn};
+
 // The generator's source of randomness. Only tests use it so far.
 use chacha20 as _;
 

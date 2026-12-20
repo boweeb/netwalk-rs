@@ -17,6 +17,7 @@ netwalk-session = { path = "crates/netwalk-session" }
 netwalk-tui = { path = "crates/netwalk-tui" }
 
 chacha20 = { version = "0.10.2", default-features = false, features = ["rng"] }
+proptest = "1.11.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
