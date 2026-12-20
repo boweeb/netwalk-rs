@@ -24,8 +24,8 @@ The Rust toolchain is the current stable release. Before sending a change, run w
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 ```
 
 ## Documentation
