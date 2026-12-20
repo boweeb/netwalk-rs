@@ -1,0 +1,17 @@
+[package]
+name = "netwalk"
+description = "The NetWalk executable: command line, configuration, and wiring"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+netwalk-core.workspace = true
+netwalk-protocol.workspace = true
+netwalk-session.workspace = true
+netwalk-tui.workspace = true
+
+[lints]
+workspace = true

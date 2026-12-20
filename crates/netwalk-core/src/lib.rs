@@ -1,0 +1,38 @@
+//! The pure core of `NetWalk`: every game rule, with no I/O.
+//!
+//! The crate is `no_std`, so that the compiler rejects files, clocks, threads,
+//! and sockets here. Tests may use the standard library.
+
+#![no_std]
+
+// The generator's source of randomness. Only tests use it so far.
+use chacha20 as _;
+
+#[cfg(test)]
+mod tests {
+    use chacha20::ChaCha8Rng;
+    use chacha20::rand_core::{Rng, SeedableRng};
+
+    fn first_words(key: [u8; 32], stream: u64) -> [u32; 4] {
+        let mut rng = ChaCha8Rng::from_seed(key);
+        rng.set_stream(stream);
+        core::array::from_fn(|_| rng.next_u32())
+    }
+
+    /// The start of the published `ChaCha8` keystream for an all-zero key and
+    /// nonce, so that the generator is checked against the cipher, not itself.
+    #[test]
+    fn chacha8_matches_the_published_keystream() {
+        let expected = [0x2fef_003e, 0xd640_5f89, 0xe8b8_5b7f, 0xa1a5_091f];
+
+        assert_eq!(first_words([0; 32], 0), expected);
+    }
+
+    #[test]
+    fn chacha8_streams_are_independent_and_reproducible() {
+        let key = [7; 32];
+
+        assert_eq!(first_words(key, 1), first_words(key, 1));
+        assert_ne!(first_words(key, 0), first_words(key, 1));
+    }
+}

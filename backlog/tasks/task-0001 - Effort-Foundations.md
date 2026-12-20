@@ -1,9 +1,11 @@
 ---
 id: TASK-0001
 title: 'Effort: Foundations'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-20T19:25:54Z'
+updated_date: '2026-12-20T20:24:40Z'
 labels:
   - effort
 dependencies: []
