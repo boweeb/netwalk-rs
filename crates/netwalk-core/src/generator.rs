@@ -24,9 +24,12 @@
 
 use crate::board::{Board, Pos};
 use crate::code::PuzzleCode;
+use crate::game::Game;
 use crate::level::{LevelRules, ServerPlacement};
 use crate::piece::{Piece, Side, Turn};
+use crate::snapshot::Snapshot;
 use crate::solver::{Outcome, solve};
+use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 use chacha20::ChaCha8Rng;
@@ -83,6 +86,19 @@ impl Puzzle {
     #[must_use]
     pub const fn code(&self) -> &PuzzleCode {
         &self.code
+    }
+
+    /// A snapshot of the puzzle before the first move, with its par and code.
+    #[must_use]
+    pub fn snapshot(&self) -> Snapshot {
+        // A new game is not paused, par is at least one, and a generated code
+        // is one clean line, so taking a snapshot cannot fail.
+        Snapshot::take(
+            &Game::new(self.board.clone()),
+            Some(self.par),
+            Some(&self.code.to_string()),
+        )
+        .unwrap_or_else(|_| unreachable!("a new game always has a snapshot"))
     }
 }
 

@@ -23,7 +23,7 @@ mod testing;
 pub mod time;
 
 pub use board::{Board, BoardError, Liveness, MAX_SIZE, MIN_SIZE, Pos};
-pub use code::PuzzleCode;
+pub use code::{CodeError, CodeGenerateError, PuzzleCode};
 pub use game::{
     Action, Annotation, Event, Game, Logged, RULES_VERSION, Refusal, RestoreError, Status,
 };

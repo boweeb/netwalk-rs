@@ -6,6 +6,7 @@
 //! a script names is the caller's job.
 
 use crate::board::Pos;
+use crate::code::{CodeError, PuzzleCode};
 use crate::game::{Action, Annotation, Game, Logged, RULES_VERSION, Status};
 use crate::piece::Turn;
 use crate::snapshot::{ParseErrorKind, Snapshot, number as whole_number, position, printable_code};
@@ -42,6 +43,9 @@ pub enum Start {
     File(String),
     /// A snapshot written inside the replay itself.
     Embedded(Snapshot),
+    /// A puzzle code. The caller makes the puzzle, which fails for a code
+    /// from another generator version, because no board is stored.
+    Puzzle(PuzzleCode),
 }
 
 /// What a script says should be true at some point.
@@ -266,6 +270,19 @@ impl Replay {
         })
     }
 
+    /// A replay that starts from a puzzle code, with no steps yet.
+    #[must_use]
+    pub fn from_puzzle(code: PuzzleCode) -> Replay {
+        Replay {
+            rules: RULES_VERSION,
+            origin: None,
+            level: None,
+            start: Start::Puzzle(code),
+            steps: Vec::new(),
+            elapsed: None,
+        }
+    }
+
     /// Adds a step to the end.
     #[must_use]
     pub fn with_step(mut self, kind: StepKind) -> Replay {
@@ -372,6 +389,8 @@ pub enum ReplayErrorKind {
     InvalidPosition,
     /// A time was malformed.
     InvalidTime(TimeError),
+    /// The puzzle code after `start puzzle` is not valid.
+    InvalidCode(CodeError),
     /// `puzzle` or `snapshot` was expected.
     InvalidOrigin,
     /// The text has control characters, or is not one trimmed line.
@@ -419,6 +438,7 @@ impl fmt::Display for ReplayErrorKind {
             }
             ReplayErrorKind::InvalidPosition => write!(f, "expected a position like 2,1"),
             ReplayErrorKind::InvalidTime(error) => write!(f, "{error}"),
+            ReplayErrorKind::InvalidCode(error) => write!(f, "{error}"),
             ReplayErrorKind::InvalidOrigin => write!(f, "expected `puzzle` or `snapshot`"),
             ReplayErrorKind::InvalidText(keyword) => write!(
                 f,
@@ -654,6 +674,16 @@ impl Parser {
         value: &str,
         lines: &mut impl Iterator<Item = (usize, &'a str)>,
     ) -> Result<Start, ReplayError> {
+        if let Some(code) = value.strip_prefix("puzzle") {
+            if code.is_empty() || code.starts_with(char::is_whitespace) {
+                return PuzzleCode::parse(code.trim())
+                    .map(Start::Puzzle)
+                    .map_err(|error| ReplayError {
+                        line: number,
+                        kind: ReplayErrorKind::InvalidCode(error),
+                    });
+            }
+        }
         let path = match value.strip_prefix("snapshot") {
             Some("") => None,
             Some(rest) if rest.starts_with(char::is_whitespace) => Some(rest.trim()),
@@ -881,6 +911,7 @@ impl fmt::Display for Replay {
         }
         match &self.start {
             Start::File(path) => writeln!(f, "start snapshot {path}")?,
+            Start::Puzzle(code) => writeln!(f, "start puzzle {code}")?,
             Start::Embedded(snapshot) => {
                 writeln!(f, "start snapshot")?;
                 write!(f, "{snapshot}")?;
@@ -1523,5 +1554,104 @@ elapsed 0:09.250
             let _ = Replay::parse(&format!("replay 1\nstart snapshot a\n{text}"));
             let _ = Replay::parse(&format!("replay 1\nstart snapshot\n{text}\nend snapshot\n"));
         }
+    }
+}
+
+#[cfg(test)]
+mod puzzle_start_tests {
+    use super::*;
+    use crate::generator::GENERATOR_VERSION;
+    use crate::level::LevelRules;
+    use alloc::format;
+    use alloc::string::ToString;
+
+    fn code(generator: u8) -> PuzzleCode {
+        PuzzleCode::new(LevelRules::new(6, 5).unwrap().with_wrap(true), 77)
+            .with_generator(generator)
+    }
+
+    #[test]
+    fn a_replay_can_start_from_a_puzzle_code() {
+        let text = format!("replay 1\nstart puzzle {}\nundo\n", code(GENERATOR_VERSION));
+
+        let replay = Replay::parse(&text).unwrap();
+
+        assert_eq!(replay.start(), &Start::Puzzle(code(GENERATOR_VERSION)));
+        let again = Replay::parse(&replay.to_string()).unwrap();
+        assert_eq!(again.start(), replay.start());
+        let kinds = |r: &Replay| r.steps().iter().map(|s| s.kind.clone()).collect::<Vec<_>>();
+        assert_eq!(kinds(&again), kinds(&replay));
+    }
+
+    #[test]
+    fn a_code_may_be_typed_loosely_and_is_written_back_normalized() {
+        let loose = code(GENERATOR_VERSION)
+            .to_string()
+            .to_lowercase()
+            .replace('-', " ");
+
+        let replay = Replay::parse(&format!("replay 1\nstart puzzle {loose}\n")).unwrap();
+
+        assert!(
+            replay
+                .to_string()
+                .contains(&format!("start puzzle {}\n", code(GENERATOR_VERSION)))
+        );
+    }
+
+    #[test]
+    fn a_bad_code_is_reported_on_its_line() {
+        let error = error_of("replay 1\nstart puzzle ABCD\n");
+
+        assert_eq!(error.line, 2);
+        assert_eq!(
+            error.kind,
+            ReplayErrorKind::InvalidCode(CodeError::WrongLength(4))
+        );
+        assert_eq!(error_of("replay 1\nstart puzzle\n").line, 2);
+        assert_eq!(error_of("replay 1\nstart puzzles x\n").line, 2);
+    }
+
+    #[test]
+    fn a_code_from_another_generator_still_parses() {
+        let text = format!("replay 1\nstart puzzle {}\n", code(GENERATOR_VERSION + 3));
+
+        let replay = Replay::parse(&text).unwrap();
+
+        assert!(matches!(replay.start(), Start::Puzzle(c) if !c.is_current()));
+    }
+
+    #[test]
+    fn a_replay_that_stores_its_board_loads_whatever_code_it_names() {
+        let old = code(GENERATOR_VERSION + 3).to_string();
+        let snapshot = format!(
+            "snapshot 1\nwrap no\nserver 1,1\npar 2\npuzzle {old}\nboard\n  ╷┘╷\n  ┌┼┘\n  ╵└╴\n"
+        );
+        let text =
+            format!("replay 1\norigin puzzle\nstart snapshot\n{snapshot}end snapshot\nundo\n");
+
+        let replay = Replay::parse(&text).unwrap();
+
+        let Start::Embedded(start) = replay.start() else {
+            panic!("expected an embedded snapshot");
+        };
+        assert_eq!(start.puzzle(), Some(old.as_str()));
+    }
+
+    #[test]
+    fn a_snapshot_that_names_another_generators_code_loads() {
+        let old = code(GENERATOR_VERSION + 3).to_string();
+        let text = format!(
+            "snapshot 1\nwrap no\nserver 1,1\npar 2\npuzzle {old}\nboard\n  ╷┘╷\n  ┌┼┘\n  ╵└╴\n"
+        );
+
+        let snapshot = Snapshot::parse(&text).unwrap();
+
+        assert_eq!(snapshot.puzzle(), Some(old.as_str()));
+        assert!(snapshot.into_game().is_ok());
+    }
+
+    fn error_of(text: &str) -> ReplayError {
+        Replay::parse(text).unwrap_err()
     }
 }

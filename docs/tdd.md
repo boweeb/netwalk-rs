@@ -184,6 +184,9 @@ A puzzle code packs the code format version, generator version, width, height, r
 
 - Width and height each take one byte. The maximum board size is 64×64.
 - The flags hold each yes-or-no rule and the server placement. The checksum is 16 bits.
+- The bytes are, in order: the code format (1), the generator version, width, height, the flags, the seed in little-endian order, and the checksum in big-endian order. The flags are, from the lowest bit: wrap, four-way tiles, four-way server, unique, empty cells, random server. Bits above those must be zero. The checksum is CRC-16/IBM-3740 of the first 13 bytes.
+- Decoding accepts any case, ignores spaces and hyphens, and reads `O` as zero and `I` or `L` as one. Problems are reported in this order: length, character, checksum, format, flags, size. The checksum comes before everything it protects, so a typo is reported as a typo.
+- A replay can start from a code with `start puzzle CODE`. The puzzle is made when the script is loaded, which fails for a code from another generator version, because no board is stored.
 - Only the current generator version is supported. An older code is refused with a message that says so. Only generating is refused: reading a code out of a snapshot, recording, or suspended game still works, because those also store the board.
 
 ### Text Formats

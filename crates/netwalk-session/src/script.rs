@@ -2,7 +2,7 @@
 //!
 //! The core only reads and writes text. Finding the files is done here.
 
-use netwalk_core::{ParseError, Replay, ReplayError, Snapshot, Start};
+use netwalk_core::{CodeGenerateError, Limits, ParseError, Replay, ReplayError, Snapshot, Start};
 use std::fmt;
 use std::fs;
 use std::io::{self, Read};
@@ -46,6 +46,13 @@ pub enum LoadError {
         /// The first problem, with its line.
         source: ParseError,
     },
+    /// The puzzle code the script starts from cannot be made into a puzzle.
+    Puzzle {
+        /// The script file.
+        path: PathBuf,
+        /// Why not.
+        source: CodeGenerateError,
+    },
 }
 
 impl fmt::Display for LoadError {
@@ -63,6 +70,7 @@ impl fmt::Display for LoadError {
             LoadError::Snapshot { path, source } => {
                 write!(f, "{}: {source}", display_path(path))
             }
+            LoadError::Puzzle { path, source } => write!(f, "{}: {source}", display_path(path)),
         }
     }
 }
@@ -74,6 +82,7 @@ impl std::error::Error for LoadError {
             LoadError::TooLarge { .. } => None,
             LoadError::Replay { source, .. } => Some(source),
             LoadError::Snapshot { source, .. } => Some(source),
+            LoadError::Puzzle { source, .. } => Some(source),
         }
     }
 }
@@ -124,6 +133,13 @@ pub fn load_script(path: &Path) -> Result<Script, LoadError> {
     })?;
     let start = match replay.start() {
         Start::Embedded(snapshot) => snapshot.clone(),
+        Start::Puzzle(code) => code
+            .generate(&Limits::CURRENT)
+            .map_err(|source| LoadError::Puzzle {
+                path: path.to_path_buf(),
+                source,
+            })?
+            .snapshot(),
         Start::File(name) => {
             let snapshot_path = path.parent().unwrap_or_else(|| Path::new("")).join(name);
             Snapshot::parse(&read(&snapshot_path)?).map_err(|source| LoadError::Snapshot {
@@ -158,5 +174,50 @@ mod tests {
             !shown.contains('\n') && !shown.contains('\u{1b}'),
             "{shown}"
         );
+    }
+}
+
+#[cfg(test)]
+mod puzzle_tests {
+    use super::*;
+    use netwalk_core::{GENERATOR_VERSION, LevelRules, PuzzleCode};
+
+    fn script_in(name: &str, text: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("netwalk-script-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.replay");
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_script_can_start_from_a_puzzle_code() {
+        let code = PuzzleCode::new(LevelRules::new(5, 5).unwrap(), 4);
+        let path = script_in(
+            "code",
+            &format!("replay 1\nstart puzzle {code}\nexpect not won\n"),
+        );
+
+        let script = load_script(&path).unwrap();
+
+        assert_eq!(script.start.puzzle(), Some(code.to_string().as_str()));
+        assert!(script.start.par().is_some_and(|par| par >= 1));
+        assert!(
+            netwalk_core::generate(code.rules(), 4, &Limits::CURRENT)
+                .is_ok_and(|puzzle| puzzle.board() == script.start.board())
+        );
+    }
+
+    #[test]
+    fn a_code_from_another_generator_is_refused_with_the_reason() {
+        let code = PuzzleCode::new(LevelRules::new(5, 5).unwrap(), 4)
+            .with_generator(GENERATOR_VERSION + 1);
+        let path = script_in("old", &format!("replay 1\nstart puzzle {code}\n"));
+
+        let error = load_script(&path).unwrap_err();
+
+        assert!(matches!(error, LoadError::Puzzle { .. }));
+        assert!(error.to_string().contains("generator version"), "{error}");
     }
 }
