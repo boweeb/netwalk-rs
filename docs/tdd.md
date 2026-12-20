@@ -110,7 +110,7 @@ impl Game {
 
 - **Mutation stays contained.** `&mut self` means that the caller has exclusive access, so updating in place is as predictable as returning a new value, and avoids copying the board and history.
 - **A refusal changes nothing.** All checks come before the first change.
-- **Time is an argument.** `at` is the elapsed play time.
+- **Time is an argument.** `at` is the elapsed play time. Every accepted action, including one with nothing to do, moves the game's latest time forward to `at`, and the time check comes before every other check. The clock freezes at a win.
 - **Matching is exhaustive.** Matches on `Action` have no catch-all arm, so adding an action fails to compile until every case is handled.
 
 | Situation | Result | Logged | Undo step |
@@ -119,7 +119,7 @@ impl Game {
 | Undo | Events | yes | removes one |
 | Pause or resume | Events | yes | no |
 | Nothing to do: four-way piece rotated, annotation unchanged, undo with no history, pause while paused, or resume while playing | No events | no | no |
-| Locked piece rotated, board action or undo while paused, any action after a win, an action on an empty cell or outside the board, or a time earlier than the last action | Refusal | no | no |
+| Locked piece rotated, board action or undo while paused, any action after a win, an action on an empty cell or outside the board, or a time earlier than the last accepted action | Refusal | no | no |
 
 Undo history holds the previous value of whatever changed. A bulk annotation action stores all its changes as one step.
 

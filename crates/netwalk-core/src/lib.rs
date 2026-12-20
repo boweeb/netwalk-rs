@@ -10,12 +10,16 @@ extern crate alloc;
 extern crate std;
 
 pub mod board;
+pub mod game;
 pub mod piece;
 #[cfg(test)]
 mod testing;
+pub mod time;
 
 pub use board::{Board, BoardError, Liveness, MAX_SIZE, MIN_SIZE, Pos};
+pub use game::{Action, Annotation, Event, Game, Refusal, RestoreError, Status};
 pub use piece::{Piece, PieceError, Side, Turn};
+pub use time::{PlayTime, TimeError};
 
 // The generator's source of randomness. Only tests use it so far.
 use chacha20 as _;
