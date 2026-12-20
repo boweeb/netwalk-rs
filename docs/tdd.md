@@ -502,6 +502,8 @@ The compact size drops icons because an icon would cover the lines that show whi
 | `netwalk scores` | Print the high scores |
 | `netwalk generate` | Print a new puzzle as a snapshot |
 
+`netwalk generate LEVEL [--seed N]` or `netwalk generate --code CODE` prints the puzzle as a snapshot, with its par and puzzle code. Without a seed, one comes from the operating system. It exits with 0 on success, 1 when generation runs out of attempts, 2 when the level or code is invalid (including a code from another generator version), and 101 if the system supplies no seed. Only built-in levels can be named until custom levels are loaded from the settings directory.
+
 Results go to standard output. Logs and diagnostics go to standard error, except while the terminal frontend is running, when they go to a file so that they do not corrupt the display.
 
 ## Dependencies
@@ -552,7 +554,7 @@ Properties worth stating from the start:
 - Every generated puzzle is solvable and starts unsolved. It is also unique when its level requires that.
 - A session gives the same result with and without observers.
 
-The PRD's self-test, generating puzzles and playing the solver's solutions, runs as an ordinary test with a small count and can be run longer on demand.
+The PRD's self-test, generating puzzles and playing the solver's solutions, runs as an ordinary test with a small count and can be run longer on demand. It is `crates/netwalk-core/tests/self_test.rs`, and `NETWALK_SELF_TEST=COUNT` sets the number of puzzles for each level.
 
 ## Code Style
 

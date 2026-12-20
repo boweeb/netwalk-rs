@@ -1,5 +1,6 @@
 //! The `NetWalk` executable.
 
+mod generate;
 mod run;
 
 use clap::{Parser, Subcommand};
@@ -29,6 +30,23 @@ enum Command {
         /// The script to play. A snapshot it names is found next to it.
         script: PathBuf,
     },
+    /// Print a new puzzle as a snapshot.
+    ///
+    /// Give a built-in level and optionally a seed, or a puzzle code. The same
+    /// level and seed always print the same puzzle. Exits with 0 on success,
+    /// 1 when no puzzle could be generated, and 2 when the level or code is
+    /// invalid.
+    Generate {
+        /// The level to generate, such as `newbie`, `normal`, or `nerd`.
+        #[arg(required_unless_present = "code", conflicts_with = "code")]
+        level: Option<String>,
+        /// The seed. A random one is used when left out.
+        #[arg(long, requires = "level")]
+        seed: Option<u64>,
+        /// A puzzle code to reproduce, instead of a level.
+        #[arg(long)]
+        code: Option<String>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -36,5 +54,11 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Command::Run { script } => run::execute(&script),
+        Command::Generate { level, seed, code } => generate::execute(&match (level, code) {
+            (_, Some(code)) => generate::Source::Code(code),
+            (Some(id), None) => generate::Source::Level { id, seed },
+            // Clap requires one of the two, so this cannot happen.
+            (None, None) => return ExitCode::from(2),
+        }),
     }
 }

@@ -156,3 +156,91 @@ fn a_missing_script_argument_exits_2() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(output.stdout, Vec::<u8>::new());
 }
+
+fn generate(args: &[&str]) -> (i32, String, String) {
+    let args: Vec<&std::ffi::OsStr> = std::iter::once("generate")
+        .chain(args.iter().copied())
+        .map(std::ffi::OsStr::new)
+        .collect();
+    let output = netwalk(&args, &elsewhere());
+    (
+        output
+            .status
+            .code()
+            .expect("the process should exit normally"),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+#[test]
+fn generate_prints_a_reproducible_snapshot_for_every_built_in_level() {
+    for level in ["newbie", "normal", "nerd"] {
+        let (code, stdout, stderr) = generate(&[level, "--seed", "42"]);
+        assert_eq!((code, stderr.as_str()), (0, ""), "{level}");
+        assert!(stdout.starts_with("snapshot 1\n"), "{stdout}");
+        assert!(stdout.contains("\npar "), "{stdout}");
+        assert!(stdout.contains("\npuzzle "), "{stdout}");
+
+        let again = generate(&[level, "--seed", "42"]);
+        assert_eq!(again.1, stdout, "{level} is not reproducible");
+    }
+}
+
+#[test]
+fn generate_from_a_code_matches_the_level_and_seed_it_came_from() {
+    let (_, from_level, _) = generate(&["nerd", "--seed", "9"]);
+    let code = from_level
+        .lines()
+        .find_map(|line| line.strip_prefix("puzzle "))
+        .unwrap();
+
+    let (status, from_code, stderr) = generate(&["--code", code]);
+
+    assert_eq!((status, stderr.as_str()), (0, ""));
+    assert_eq!(from_code, from_level);
+}
+
+#[test]
+fn generate_without_a_seed_gives_a_different_puzzle_each_time() {
+    let (_, a, _) = generate(&["normal"]);
+    let (_, b, _) = generate(&["normal"]);
+
+    assert_ne!(a, b);
+}
+
+#[test]
+fn generate_rejects_bad_input_with_exit_code_2() {
+    for args in [
+        &["hard"][..],
+        &["--code", "not-a-code"],
+        &["newbie", "--code", "x"],
+        &[],
+        &["--seed", "1"],
+    ] {
+        let (code, stdout, stderr) = generate(args);
+        assert_eq!(code, 2, "{args:?}: {stderr}");
+        assert_eq!(stdout, "", "{args:?}");
+        assert!(!stderr.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn a_script_can_start_from_the_code_that_generate_printed() {
+    let (_, printed, _) = generate(&["newbie", "--seed", "5"]);
+    let code = printed
+        .lines()
+        .find_map(|line| line.strip_prefix("puzzle "))
+        .unwrap();
+    let dir = elsewhere().join("from-code");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("c.replay"),
+        format!("replay 1\nstart puzzle {code}\nexpect not won\nexpect moves 0\n"),
+    )
+    .unwrap();
+
+    let (status, stdout, stderr) = run(&dir.join("c.replay"), &elsewhere());
+
+    assert_eq!((status, stderr.as_str()), (0, ""), "{stdout}");
+}

@@ -246,6 +246,7 @@ name = "netwalk"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "getrandom 0.4.4",
  "netwalk-core",
  "netwalk-protocol",
  "netwalk-session",
