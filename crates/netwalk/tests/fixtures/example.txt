@@ -1,0 +1,13 @@
+snapshot 1
+wrap no
+server 1,1
+moves 0
+time 0:00.000
+par 2
+board
+  ╷┘╷
+  ┌┼┘
+  ╵└╴
+locked 2,1
+tentative 0,2
+not live 0,0 1,0

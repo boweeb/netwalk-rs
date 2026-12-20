@@ -296,6 +296,7 @@ expect moves 2
 ```
 
 - **Starting position:** a puzzle code or a snapshot. Recordings store both. The snapshot sets the position, so that old recordings still play after the generator changes; the code only identifies the puzzle.
+- **Actions and expectations:** actions are `rotate`, `mark`, `lock tentative`, `clear tentative`, `clear marks`, `undo`, `pause`, and `resume`. Expectations are `expect live`, `expect not live`, `expect won`, `expect not won`, `expect moves`, and `expect refused`. The last one goes on the line after an action and states that the game must turn it down. An action that is turned down without it fails the script, and so does an accepted action that has it.
 - **Rules version:** recordings and suspended games store the version of the game rules, because a rules change can alter the result. A script may omit it, meaning the current version. An unsupported version is rejected.
 - **Times:** elapsed play time since the start of the game, excluding pauses. An action without a time happens immediately after the previous one.
 - **Expectations:** a script can state what should be true at any point, such as whether a piece is live, how many moves have been made, or whether the game is won. A failed expectation reports the line and shows a snapshot.

@@ -7,6 +7,11 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 
+/// The version of the game rules. A change to how moves, liveness, or wins
+/// work must raise it, because replays made under other rules could give a
+/// different result and are refused.
+pub const RULES_VERSION: u32 = 1;
+
 /// A player's mark on a piece. A piece has only one at a time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Annotation {

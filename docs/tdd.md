@@ -199,6 +199,11 @@ The PRD leaves the exact syntax to the implementation. This design adds to its e
 - **A `rules` line records the version of the game rules.** Recordings and suspended games always include it. A handwritten script may omit it, which means the current version. The generator version does not cover a change to how moves or wins work.
 - **An `origin` line records whether the game began as a puzzle or a snapshot**, for suspended games. Both may contain a puzzle code, but only the first can be ranked. A `level` line keeps the level's identifier, when there is one.
 - **An `elapsed` line closes a suspended game**, because time passes after the last action.
+- **Replay lines are keyword-first, like snapshots.** After `replay 1` come the optional `rules`, `origin`, and `level` lines and the required `start` line, all before the first action. Then come actions and expectations, one per line, and an optional closing `elapsed`. Nothing may follow `elapsed`. Blank lines are ignored.
+- **An action is an optional time followed by its words:** `rotate COL,ROW left|right`, `mark COL,ROW none|tentative|locked`, `lock tentative`, `clear tentative`, `clear marks`, `undo`, `pause`, or `resume`. A first word containing a colon is the time.
+- **An expectation is `expect` followed by** `live POS...`, `not live POS...`, `won`, `not won`, or `moves N`. A position that holds no piece is a failed expectation, so a typo cannot pass quietly.
+- **An omitted time is resolved by whoever plays the replay**, because it depends on the game's starting time, which a named snapshot file supplies. The parser keeps it absent.
+- **A named snapshot is the rest of the `start snapshot` line,** so the path may contain spaces. Errors inside an embedded snapshot report the replay's line number.
 - **`expect refused`** states that the action on the line before it should be turned down. The parser attaches it to that action, and rejects it anywhere else. The script fails if the action is accepted, and an action without it fails the script if refused.
 
 Snapshot boards follow the same size limits and server placement rule as levels.
@@ -261,9 +266,11 @@ The runner is part of `netwalk-session`. It drives the session with an internal 
 - **An action with its time**, and whether it should be refused. They travel together, because sending them separately could stamp an action with the wrong time and make results vary between runs.
 - **An expectation.** The session checks it against the game itself. The runner could not do so reliably from outside, because state updates may be skipped.
 
+An action with no time happens at the game's latest time, which is the starting snapshot's time at first. An action that was turned down does not move it. A closing `elapsed` line is reported as the final time unless the game was won, because a win stops the clock. The runner resolves this and sends the session a concrete time. When a step fails, playback stops there. The report shows the game as a snapshot, using a resumed copy when the game is paused, because a paused game cannot be saved.
+
 Playback runs at full speed by default. `--pace` sets a delay between actions. `--watch` shows the script in the terminal frontend, embedded as an observer, and uses a moderate pace unless one is given. Closing that display does not stop the script: it finishes at full speed and reports as usual, because an observer must never affect the result.
 
-`netwalk run` exits with 0 if the script passes, 1 if an expectation fails or an action is unexpectedly refused, and 2 if the input is invalid. A failure prints the script's line number and a snapshot of the game.
+`netwalk run` exits with 0 if the script passes, 1 if an expectation fails or an action is unexpectedly refused, and 2 if the input is invalid. A failure prints the script's line number and a snapshot of the game. An internal fault, where the session stops unexpectedly, exits with 101. The pass line, the failure report, and its snapshot go to standard output. Diagnostics for invalid input go to standard error. Script and snapshot files larger than 64 MiB are refused before they are read. Paths are printed with control characters escaped. Scripts are trusted input: a named snapshot is read from wherever the path leads, so confine it before running scripts from untrusted sources. A snapshot file the script names is found relative to the script, not to the working directory.
 
 ### Shutdown
 

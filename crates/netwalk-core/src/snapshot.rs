@@ -100,10 +100,9 @@ pub struct ParseError {
     pub kind: ParseErrorKind,
 }
 
-impl fmt::Display for ParseError {
+impl fmt::Display for ParseErrorKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "line {}: ", self.line)?;
-        match &self.kind {
+        match self {
             ParseErrorKind::ExpectedHeader => write!(f, "expected `snapshot {FORMAT_VERSION}`"),
             ParseErrorKind::UnsupportedVersion(version) => {
                 let version = version.escape_debug();
@@ -140,6 +139,12 @@ impl fmt::Display for ParseError {
             }
             ParseErrorKind::UnexpectedValue(keyword) => write!(f, "`{keyword}` takes no value"),
         }
+    }
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "line {}: {}", self.line, self.kind)
     }
 }
 
@@ -356,14 +361,14 @@ fn once<T>(
 }
 
 /// Reads decimal digits only, so that `+1` and `-1` are not numbers here.
-fn number<T: core::str::FromStr>(text: &str) -> Option<T> {
+pub(crate) fn number<T: core::str::FromStr>(text: &str) -> Option<T> {
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     text.parse().ok()
 }
 
-fn position(token: &str) -> Option<Pos> {
+pub(crate) fn position(token: &str) -> Option<Pos> {
     let (col, row) = token.split_once(',')?;
     Some(Pos::new(number(col)?, number(row)?))
 }
@@ -592,8 +597,22 @@ impl Parser {
 
 /// A puzzle code is one trimmed line with no control characters, so that
 /// printing it cannot manipulate a terminal.
-fn printable_code(code: &str) -> bool {
-    !code.is_empty() && code.trim() == code && !code.chars().any(char::is_control)
+pub(crate) fn printable_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.trim() == code
+        && !code
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format(c))
+}
+
+/// Format characters that change how text is displayed without being seen,
+/// such as the ones that reorder text direction. A code containing them could
+/// make a printed line read differently from what it holds.
+fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
+    )
 }
 
 fn number_or(value: &str, line: usize, keyword: &'static str) -> Result<u32, ParseError> {
@@ -961,6 +980,15 @@ not live 0,0 1,0
             let damaged: String = chars.into_iter().collect();
 
             let _ = Snapshot::parse(&damaged);
+        }
+    }
+
+    #[test]
+    fn a_puzzle_code_may_not_hide_text_direction_changes() {
+        for hidden in ['\u{202E}', '\u{200F}', '\u{2066}', '\u{FEFF}'] {
+            let text = EXAMPLE.replace("par 2", &alloc::format!("par 2\npuzzle ab{hidden}cd"));
+            let error = Snapshot::parse(&text).unwrap_err();
+            assert_eq!(error.kind, ParseErrorKind::InvalidPuzzleCode, "{hidden:?}");
         }
     }
 }

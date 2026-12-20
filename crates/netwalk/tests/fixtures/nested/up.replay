@@ -1,0 +1,5 @@
+replay 1
+start snapshot ../example.txt
+0:01.5 rotate 0,0 left
+0:03.0 rotate 1,0 left
+expect won

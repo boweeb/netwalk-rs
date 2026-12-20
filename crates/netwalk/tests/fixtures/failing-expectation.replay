@@ -1,0 +1,5 @@
+replay 1
+start snapshot example.txt
+expect live 2,0
+0:01.5 rotate 0,0 left
+expect won
