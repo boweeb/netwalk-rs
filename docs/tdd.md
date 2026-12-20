@@ -408,7 +408,9 @@ unique = true
 empty_cells = false
 ```
 
-Unknown keys are errors, so that a misspelled rule is not silently ignored. The file is first parsed as generic TOML, and each level is then converted separately. Converting the whole file at once would let one bad level reject the rest. Built-in levels use the same format, compiled into the program, and their identifiers cannot be reused.
+Only `id`, `name`, `width`, and `height` are required. A missing `description` is empty, and a missing rule takes the default of a plain bounded board: `wrap = false`, `four_way_tiles = true`, `four_way_server = true`, `server = "centered"`, `unique = true`, and `empty_cells = false`. An `id` is 1 to 32 letters, digits, hyphens, or underscores. Names and descriptions are single lines of printable text.
+
+Unknown keys are errors, so that a misspelled rule is not silently ignored. The file is first parsed as generic TOML, and each level is then converted separately. Converting the whole file at once would let one bad level reject the rest. Built-in levels use the same format, compiled into the program, and their identifiers cannot be reused. The core reads the generic TOML with the `toml` crate, which works without the standard library, and returns the levels that loaded together with a list of skipped ones and the reason for each. Text that is not valid TOML returns an error and no levels.
 
 A puzzle code contains rules but no level name. When its rules match a known level, the game counts toward that level's scores. If several match, built-in levels come first, then custom levels in file order. A game started by choosing a level always belongs to that level. Otherwise it is scored but not ranked.
 

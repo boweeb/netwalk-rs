@@ -11,6 +11,7 @@ extern crate std;
 
 pub mod board;
 pub mod game;
+pub mod level;
 pub mod piece;
 pub mod replay;
 pub mod snapshot;
@@ -21,6 +22,10 @@ pub mod time;
 pub use board::{Board, BoardError, Liveness, MAX_SIZE, MIN_SIZE, Pos};
 pub use game::{
     Action, Annotation, Event, Game, Logged, RULES_VERSION, Refusal, RestoreError, Status,
+};
+pub use level::{
+    Level, LevelRules, LoadedLevels, Problem, ProblemKind, ServerPlacement, SizeOutOfRange,
+    SyntaxError, TextError, builtin_levels, parse_levels,
 };
 pub use piece::{Piece, PieceError, Side, Turn};
 pub use replay::{

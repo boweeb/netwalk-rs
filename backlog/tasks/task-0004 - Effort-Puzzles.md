@@ -1,9 +1,11 @@
 ---
 id: TASK-0004
 title: 'Effort: Puzzles'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-20T19:25:55Z'
+updated_date: '2026-12-20T22:53:46Z'
 labels:
   - effort
 dependencies:
