@@ -16,6 +16,7 @@ pub mod generator;
 pub mod level;
 pub mod piece;
 pub mod replay;
+pub mod score;
 pub mod snapshot;
 pub mod solver;
 #[cfg(test)]
@@ -39,6 +40,7 @@ pub use replay::{
     Expectation, InvalidLevel, InvalidPath, Mismatch, Origin, Replay, ReplayError, ReplayErrorKind,
     Start, Step, StepKind, TimedAction,
 };
+pub use score::{Score, target_millis};
 pub use snapshot::{ParseError, ParseErrorKind, Snapshot, TakeError};
 pub use solver::{Outcome, Report, Solution, solve, solve_with_report};
 pub use time::{PlayTime, TimeError};

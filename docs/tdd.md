@@ -133,7 +133,7 @@ denominator = moves × (target + elapsed)
 score       = (2 × numerator + denominator) / (2 × denominator)
 ```
 
-The division rounds down, which makes the whole expression round to nearest. Intermediate values use 128 bits.
+The division rounds down, which makes the whole expression round to nearest. Intermediate values use 128 bits. The target time is 3000 milliseconds for every piece that is not four-way, the server included. Efficiency and speed are also available on their own, each in thousandths rounded to the nearest, for the results screen. The score is computed from the exact values, not from those rounded ones. A game with no par, or no moves, has no score.
 
 ### Randomness
 
