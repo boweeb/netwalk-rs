@@ -1,0 +1,24 @@
+project_name: "netwalk"
+default_status: "To Do"
+statuses: ["To Do", "In Progress", "Done"]
+labels: ["effort", "ci", "core", "session", "protocol", "transport", "tui", "cli", "frontend", "docs"]
+definition_of_done:
+  - "`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` pass"
+  - "Docs updated where affected, including `docs/prd.md` and `docs/tdd.md`"
+  - "New design choices recorded with `backlog decision create`"
+  - "Follow-ups filed as tasks or drafts"
+  - "Verification evidence in notes or final summary"
+date_format: "yyyy-mm-dd"
+max_column_width: 120
+default_editor: '/usr/bin/subl'
+auto_open_browser: true
+default_port: 6420
+browser_hostname: "127.0.0.1"
+remote_operations: true
+auto_commit: false
+zero_padded_ids: 4
+filesystem_only: false
+bypass_git_hooks: false
+check_active_branches: true
+active_branch_days: 30
+task_prefix: "task"
