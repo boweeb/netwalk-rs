@@ -110,7 +110,7 @@ impl Game {
 
 - **Mutation stays contained.** `&mut self` means that the caller has exclusive access, so updating in place is as predictable as returning a new value, and avoids copying the board and history.
 - **A refusal changes nothing.** All checks come before the first change.
-- **Time is an argument.** `at` is the elapsed play time.
+- **Time is an argument.** `at` is the elapsed play time. Every accepted action, including one with nothing to do, moves the game's latest time forward to `at`, and the time check comes before every other check. The clock freezes at a win.
 - **Matching is exhaustive.** Matches on `Action` have no catch-all arm, so adding an action fails to compile until every case is handled.
 
 | Situation | Result | Logged | Undo step |
@@ -119,7 +119,7 @@ impl Game {
 | Undo | Events | yes | removes one |
 | Pause or resume | Events | yes | no |
 | Nothing to do: four-way piece rotated, annotation unchanged, undo with no history, pause while paused, or resume while playing | No events | no | no |
-| Locked piece rotated, board action or undo while paused, any action after a win, an action on an empty cell or outside the board, or a time earlier than the last action | Refusal | no | no |
+| Locked piece rotated, board action or undo while paused, any action after a win, an action on an empty cell or outside the board, or a time earlier than the last accepted action | Refusal | no | no |
 
 Undo history holds the previous value of whatever changed. A bulk annotation action stores all its changes as one step.
 
@@ -189,6 +189,11 @@ Snapshots and replays are parsed in the core, which takes and returns strings. R
 The PRD leaves the exact syntax to the implementation. This design adds to its examples:
 
 - **Times allow up to three decimal places** and are always written with three. Rounding to tenths would change scores on replay.
+- **Snapshot lines are keyword-first.** After `snapshot 1`, the lines `wrap`, `server`, `moves`, `time`, `par`, `puzzle`, and `board` each appear at most once, in any order, and `wrap`, `server`, and `board` are required. Missing `moves` and `time` mean zero. `locked` and `tentative` may repeat and list several positions each. Blank lines are ignored.
+- **Board rows are indented, and `·` is an empty cell.** Rows are the lines that follow `board` and start with whitespace. A blank line ends the board.
+- **`not live` is checked for syntax and then ignored**, because liveness is always recomputed.
+- **`par` is at least one**, and `board` takes no value. A puzzle code may not contain control characters, and error messages escape them, so that printing a snapshot's text cannot drive a terminal.
+- **The `puzzle` line keeps the code as written**, trimmed. Decoding arrives with puzzle codes.
 - **Snapshots can be embedded** between `start snapshot` and `end snapshot`, so that recordings and suspended games are single files. When a script names a file instead, the session reads it and passes its text to the core.
 - **Times and move counts continue from the starting snapshot**, instead of restarting at zero.
 - **A `rules` line records the version of the game rules.** Recordings and suspended games always include it. A handwritten script may omit it, which means the current version. The generator version does not cover a change to how moves or wins work.
