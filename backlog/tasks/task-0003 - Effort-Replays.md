@@ -1,9 +1,11 @@
 ---
 id: TASK-0003
 title: 'Effort: Replays'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-20T19:25:55Z'
+updated_date: '2026-12-20T21:36:41Z'
 labels:
   - effort
 dependencies:

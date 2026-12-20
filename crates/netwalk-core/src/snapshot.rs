@@ -100,10 +100,9 @@ pub struct ParseError {
     pub kind: ParseErrorKind,
 }
 
-impl fmt::Display for ParseError {
+impl fmt::Display for ParseErrorKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "line {}: ", self.line)?;
-        match &self.kind {
+        match self {
             ParseErrorKind::ExpectedHeader => write!(f, "expected `snapshot {FORMAT_VERSION}`"),
             ParseErrorKind::UnsupportedVersion(version) => {
                 let version = version.escape_debug();
@@ -140,6 +139,12 @@ impl fmt::Display for ParseError {
             }
             ParseErrorKind::UnexpectedValue(keyword) => write!(f, "`{keyword}` takes no value"),
         }
+    }
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "line {}: {}", self.line, self.kind)
     }
 }
 
@@ -356,14 +361,14 @@ fn once<T>(
 }
 
 /// Reads decimal digits only, so that `+1` and `-1` are not numbers here.
-fn number<T: core::str::FromStr>(text: &str) -> Option<T> {
+pub(crate) fn number<T: core::str::FromStr>(text: &str) -> Option<T> {
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     text.parse().ok()
 }
 
-fn position(token: &str) -> Option<Pos> {
+pub(crate) fn position(token: &str) -> Option<Pos> {
     let (col, row) = token.split_once(',')?;
     Some(Pos::new(number(col)?, number(row)?))
 }
@@ -592,7 +597,7 @@ impl Parser {
 
 /// A puzzle code is one trimmed line with no control characters, so that
 /// printing it cannot manipulate a terminal.
-fn printable_code(code: &str) -> bool {
+pub(crate) fn printable_code(code: &str) -> bool {
     !code.is_empty() && code.trim() == code && !code.chars().any(char::is_control)
 }
 

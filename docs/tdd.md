@@ -199,6 +199,11 @@ The PRD leaves the exact syntax to the implementation. This design adds to its e
 - **A `rules` line records the version of the game rules.** Recordings and suspended games always include it. A handwritten script may omit it, which means the current version. The generator version does not cover a change to how moves or wins work.
 - **An `origin` line records whether the game began as a puzzle or a snapshot**, for suspended games. Both may contain a puzzle code, but only the first can be ranked. A `level` line keeps the level's identifier, when there is one.
 - **An `elapsed` line closes a suspended game**, because time passes after the last action.
+- **Replay lines are keyword-first, like snapshots.** After `replay 1` come the optional `rules`, `origin`, and `level` lines and the required `start` line, all before the first action. Then come actions and expectations, one per line, and an optional closing `elapsed`. Nothing may follow `elapsed`. Blank lines are ignored.
+- **An action is an optional time followed by its words:** `rotate COL,ROW left|right`, `mark COL,ROW none|tentative|locked`, `lock tentative`, `clear tentative`, `clear marks`, `undo`, `pause`, or `resume`. A first word containing a colon is the time.
+- **An expectation is `expect` followed by** `live POS...`, `not live POS...`, `won`, `not won`, or `moves N`. A position that holds no piece is a failed expectation, so a typo cannot pass quietly.
+- **An omitted time is resolved by whoever plays the replay**, because it depends on the game's starting time, which a named snapshot file supplies. The parser keeps it absent.
+- **A named snapshot is the rest of the `start snapshot` line,** so the path may contain spaces. Errors inside an embedded snapshot report the replay's line number.
 - **`expect refused`** states that the action on the line before it should be turned down. The parser attaches it to that action, and rejects it anywhere else. The script fails if the action is accepted, and an action without it fails the script if refused.
 
 Snapshot boards follow the same size limits and server placement rule as levels.

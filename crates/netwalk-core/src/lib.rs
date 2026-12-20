@@ -12,14 +12,21 @@ extern crate std;
 pub mod board;
 pub mod game;
 pub mod piece;
+pub mod replay;
 pub mod snapshot;
 #[cfg(test)]
 mod testing;
 pub mod time;
 
 pub use board::{Board, BoardError, Liveness, MAX_SIZE, MIN_SIZE, Pos};
-pub use game::{Action, Annotation, Event, Game, Logged, Refusal, RestoreError, Status};
+pub use game::{
+    Action, Annotation, Event, Game, Logged, RULES_VERSION, Refusal, RestoreError, Status,
+};
 pub use piece::{Piece, PieceError, Side, Turn};
+pub use replay::{
+    Expectation, InvalidLevel, InvalidPath, Mismatch, Origin, Replay, ReplayError, ReplayErrorKind,
+    Start, Step, StepKind, TimedAction,
+};
 pub use snapshot::{ParseError, ParseErrorKind, Snapshot, TakeError};
 pub use time::{PlayTime, TimeError};
 
