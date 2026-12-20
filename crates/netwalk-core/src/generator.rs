@@ -54,9 +54,28 @@ pub struct Limits {
 
 impl Limits {
     /// The limits that define the current generator version.
+    ///
+    /// **Changing any of these values, or anything in the solver that changes
+    /// which boards it settles within `solver_steps` (its rules, their order,
+    /// or how steps are counted), can change which puzzle a seed produces.
+    /// That requires a new [`GENERATOR_VERSION`].** The golden puzzle tests
+    /// catch most such changes, but few golden boards reach the step limit,
+    /// so a solver improvement can slip past them.
+    ///
+    /// The values come from `examples/measure.rs` and decision-0013:
+    ///
+    /// - `attempts`: the built-in levels succeed on 70% to 99% of attempts,
+    ///   so 200 attempts fail less than once in a million by a wide margin
+    ///   (a test checks this). Larger wrapping levels that need a unique
+    ///   solution may still fail, which is reported and never worked around.
+    /// - `solver_steps`: a 64x64 attempt that runs into this limit took about
+    ///   0.35 seconds in a release build, well under the one second that keeps
+    ///   cancelling prompt.
+    /// - `scrambles`: a random turning of every piece almost never leaves the
+    ///   board solved, so a few dozen tries are plenty.
     pub const CURRENT: Limits = Limits {
-        attempts: 1000,
-        solver_steps: 2_000_000,
+        attempts: 200,
+        solver_steps: 10_000_000,
         scrambles: 64,
     };
 }
@@ -596,6 +615,47 @@ mod tests {
         assert_eq!(error.last, AttemptError::UniquenessUnproven);
         // The same level without the requirement does succeed.
         assert!(generate(&rules.with_unique(false), 1, &starved).is_ok());
+    }
+
+    /// The chance that every attempt fails, from a success rate measured on a
+    /// fixed set of attempts and lowered by three standard errors.
+    fn failure_odds(rules: LevelRules, samples: u32) -> f64 {
+        let successes = u32::try_from(
+            (0..samples)
+                .filter(|&attempt| generate_attempt(&rules, 777, attempt, &Limits::CURRENT).is_ok())
+                .count(),
+        )
+        .unwrap();
+        let rate = f64::from(successes) / f64::from(samples);
+        let error = (rate * (1.0 - rate) / f64::from(samples)).sqrt();
+        let pessimistic = (rate - 3.0 * error).max(0.0);
+        (1.0 - pessimistic).powi(i32::try_from(Limits::CURRENT.attempts).unwrap())
+    }
+
+    #[test]
+    fn the_attempt_limit_makes_failure_of_a_built_in_level_a_one_in_a_million_event_at_most() {
+        for level in builtin_levels() {
+            let odds = failure_odds(*level.rules(), 600);
+
+            assert!(odds < 1e-6, "{}: {odds:e}", level.id());
+        }
+    }
+
+    #[test]
+    #[ignore = "meaningful only in a release build: cargo test --release -- --ignored"]
+    fn a_sixty_four_square_attempt_takes_under_a_second() {
+        let rules = rules(64, 64)
+            .with_wrap(true)
+            .with_four_way_tiles(false)
+            .with_server(ServerPlacement::Random);
+
+        for attempt in 0..10 {
+            let start = std::time::Instant::now();
+            let _ = generate_attempt(&rules, 5, attempt, &Limits::CURRENT);
+            let took = start.elapsed();
+
+            assert!(took.as_secs_f64() < 1.0, "attempt {attempt} took {took:?}");
+        }
     }
 
     #[test]
