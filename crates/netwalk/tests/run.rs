@@ -154,5 +154,5 @@ fn control_characters_in_a_script_path_are_not_echoed_raw() {
 fn a_missing_script_argument_exits_2() {
     let output = netwalk(&["run".as_ref()], &elsewhere());
     assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, Vec::<u8>::new());
 }
