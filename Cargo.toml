@@ -16,6 +16,7 @@ netwalk-protocol = { path = "crates/netwalk-protocol" }
 netwalk-session = { path = "crates/netwalk-session" }
 netwalk-tui = { path = "crates/netwalk-tui" }
 
+clap = { version = "4.6.10", features = ["derive"] }
 chacha20 = { version = "0.10.2", default-features = false, features = ["rng"] }
 proptest = "1.11.0"
 

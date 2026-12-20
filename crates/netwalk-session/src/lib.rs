@@ -6,10 +6,12 @@
 
 mod clock;
 mod runner;
+mod script;
 mod session;
 
 pub use clock::SuppliedClock;
 pub use runner::{Failure, FailureKind, RunError, Summary, run};
+pub use script::{LoadError, Script, load_script};
 
 // Declares the dependency direction from the TDD until the first real use.
 use netwalk_protocol as _;

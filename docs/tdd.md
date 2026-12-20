@@ -270,7 +270,7 @@ An action with no time happens at the time of the step before it, or at the star
 
 Playback runs at full speed by default. `--pace` sets a delay between actions. `--watch` shows the script in the terminal frontend, embedded as an observer, and uses a moderate pace unless one is given. Closing that display does not stop the script: it finishes at full speed and reports as usual, because an observer must never affect the result.
 
-`netwalk run` exits with 0 if the script passes, 1 if an expectation fails or an action is unexpectedly refused, and 2 if the input is invalid. A failure prints the script's line number and a snapshot of the game.
+`netwalk run` exits with 0 if the script passes, 1 if an expectation fails or an action is unexpectedly refused, and 2 if the input is invalid. A failure prints the script's line number and a snapshot of the game. An internal fault, where the session stops unexpectedly, exits with 101. The pass line, the failure report, and its snapshot go to standard output. Diagnostics for invalid input go to standard error. Scripts are trusted input: a named snapshot is read from wherever the path leads, so confine it before running scripts from untrusted sources. A snapshot file the script names is found relative to the script, not to the working directory.
 
 ### Shutdown
 
