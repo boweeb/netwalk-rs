@@ -242,6 +242,8 @@ pub fn generate_attempt(
         match solve(&solved, limits.solver_steps) {
             Outcome::Unique(_) => {}
             Outcome::LimitReached(_) => return Err(AttemptError::UniquenessUnproven),
+            // A tree just grown always has a solution, so `NoSolution` would be
+            // a bug. Failing the attempt is the safe response.
             Outcome::NoSolution | Outcome::Multiple(..) => return Err(AttemptError::NotUnique),
         }
     }
@@ -540,6 +542,9 @@ mod tests {
             seed in any::<u64>(),
         ) {
             let Ok(puzzle) = generate(&rules, seed, &QUICK) else {
+                // Some rule combinations legitimately run out of attempts, but
+                // small ones must not. Skipping here must not hide a failure.
+                prop_assert!(rules.width() * rules.height() > 40 || rules.unique() && rules.wraps() && !rules.four_way_tiles(), "{rules:?} failed");
                 return Ok(());
             };
             let board = puzzle.board();
@@ -563,7 +568,8 @@ mod tests {
             let cells = rules.width() * rules.height();
             if rules.empty_cells() {
                 prop_assert!(total < cells);
-                prop_assert!(total >= cells - cells / 5 - 1);
+                prop_assert!(total + (cells + 5) / 10 <= cells || total + (cells + 5) / 10 >= cells - 3, "{total} of {cells}");
+                prop_assert!(total + (cells + 5) / 10 + 3 >= cells);
             } else {
                 prop_assert_eq!(total, cells);
             }
@@ -585,9 +591,7 @@ mod tests {
             seed in any::<u64>(),
         ) {
             let rules = rules(w, h).with_wrap(wrap);
-            let Ok(puzzle) = generate(&rules, seed, &QUICK) else {
-                return Ok(());
-            };
+            let puzzle = generate(&rules, seed, &QUICK).map_err(|e| TestCaseError::fail(e.to_string()))?;
             let Outcome::Unique(solution) = solve(puzzle.board(), u64::MAX) else {
                 return Err(TestCaseError::fail("a unique level gave a different outcome"));
             };

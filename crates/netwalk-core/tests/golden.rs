@@ -99,7 +99,7 @@ fn actual(case: &Case) -> String {
 
 #[test]
 fn the_golden_puzzles_are_unchanged() {
-    let bless = std::env::var_os("NETWALK_BLESS").is_some();
+    let bless = std::env::var("NETWALK_BLESS").is_ok_and(|value| value == "1");
     for case in cases() {
         let actual = actual(&case);
         let file = path(case.name);

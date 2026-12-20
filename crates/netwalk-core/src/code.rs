@@ -190,16 +190,17 @@ impl PuzzleCode {
     /// Fails with the first problem found, in the order: length, character,
     /// checksum, format, flags, size.
     pub fn parse(text: &str) -> Result<PuzzleCode, CodeError> {
+        let typed: Vec<char> = text.chars().filter(|c| !matches!(c, '-' | ' ')).collect();
+        if typed.len() != CHARACTERS {
+            return Err(CodeError::WrongLength(typed.len()));
+        }
         let mut symbols = String::new();
-        for c in text.chars().filter(|c| !matches!(c, '-' | ' ')) {
-            let c = normalize(c);
-            if !ALPHABET.contains(c) {
+        for c in typed {
+            let normal = normalize(c);
+            if !ALPHABET.contains(normal) {
                 return Err(CodeError::InvalidCharacter(c));
             }
-            symbols.push(c);
-        }
-        if symbols.len() != CHARACTERS {
-            return Err(CodeError::WrongLength(symbols.len()));
+            symbols.push(normal);
         }
         // The alphabet and length were checked above, so decoding cannot fail.
         let bytes = encoding()
@@ -405,9 +406,14 @@ mod tests {
             (&text[..10], CodeError::WrongLength(8)),
             ("", CodeError::WrongLength(0)),
             (&alloc::format!("{text}0"), CodeError::WrongLength(25)),
+            // Length is checked before characters.
+            (&text.replacen('-', "U", 1), CodeError::WrongLength(25)),
             (
-                &text.replacen('-', "U", 1),
-                CodeError::InvalidCharacter('U'),
+                &text
+                    .replace('-', "")
+                    .replacen('0', "u", 1)
+                    .replacen('4', "u", 1),
+                CodeError::InvalidCharacter('u'),
             ),
             (
                 "ABCD-EFGH-JKMN-PQRS-TVWX-YZ0$",
