@@ -15,6 +15,7 @@ pub mod level;
 pub mod piece;
 pub mod replay;
 pub mod snapshot;
+pub mod solver;
 #[cfg(test)]
 mod testing;
 pub mod time;
@@ -33,6 +34,7 @@ pub use replay::{
     Start, Step, StepKind, TimedAction,
 };
 pub use snapshot::{ParseError, ParseErrorKind, Snapshot, TakeError};
+pub use solver::{Outcome, Report, Solution, solve, solve_with_report};
 pub use time::{PlayTime, TimeError};
 
 // The generator's source of randomness. Only tests use it so far.

@@ -172,6 +172,8 @@ The solver takes the board's shapes and ignores their current orientation. Each 
 2. Try each remaining orientation, and drop those that lead to a contradiction.
 3. If undecided cells remain, branch on one with the fewest options, and stop after finding a second solution.
 
+Work is counted in steps: one for each cell that side agreement revises, one per piece each time the loop and sealed-group rules run over the whole board, one for each orientation the try-each-orientation rule assumes, and one for each search node. Cells are visited in row-major order and queued first in, first out. The sealed-group rule also forces the only remaining way out of a group, and the search picks the undecided cell with the fewest options, first in row-major order among equals. Each of these is part of the generator's definition.
+
 `LimitReached` is a separate outcome so that a caller cannot mistake it for an answer. It includes the first solution, if one was found before the limit.
 
 ### Puzzle Codes
