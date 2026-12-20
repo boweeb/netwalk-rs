@@ -40,6 +40,21 @@ pub enum Action {
         /// The direction.
         turn: Turn,
     },
+    /// Set the mark on one piece. Marks are free.
+    Mark {
+        /// The piece to mark.
+        pos: Pos,
+        /// The mark to leave there.
+        annotation: Annotation,
+    },
+    /// Promote every tentative mark to a lock. One undo step.
+    LockTentative,
+    /// Remove every tentative mark. One undo step.
+    ClearTentative,
+    /// Remove every mark. One undo step.
+    ClearAnnotations,
+    /// Take back the latest rotation or annotation change.
+    Undo,
     /// Stop the clock and hide the board.
     Pause,
     /// Start the clock again.
@@ -56,6 +71,20 @@ pub enum Event {
         /// The direction.
         turn: Turn,
     },
+    /// A piece was marked, or its mark was removed.
+    Annotated {
+        /// The piece.
+        pos: Pos,
+        /// Its mark now.
+        annotation: Annotation,
+    },
+    /// A bulk action changed these marks.
+    AnnotationsChanged {
+        /// The pieces whose marks changed.
+        positions: Vec<Pos>,
+    },
+    /// The latest step was taken back. What it changed follows as `LivenessChanged` or `AnnotationsChanged`.
+    Undone,
     /// Power now reaches, or no longer reaches, some pieces.
     LivenessChanged {
         /// Pieces that became live.
@@ -130,6 +159,26 @@ impl fmt::Display for RestoreError {
 
 impl core::error::Error for RestoreError {}
 
+/// An accepted action that changed the game, with the time it happened.
+///
+/// The log is what replays, recordings, and suspended games are built from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Logged {
+    /// The play time of the action.
+    pub at: PlayTime,
+    /// What was done.
+    pub action: Action,
+}
+
+/// What an undo step puts back: the previous value of whatever changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Step {
+    /// A rotation, to be turned back the other way for a refund.
+    Rotated { pos: Pos, turn: Turn },
+    /// Marks as they were, by cell index. A bulk action is one step.
+    Marked(Vec<(usize, Annotation)>),
+}
+
 /// One attempt at a puzzle: the current board, marks, moves, and status.
 ///
 /// [`Game::apply`] is the only way to change it, so the rules cannot be
@@ -142,6 +191,8 @@ pub struct Game {
     moves: u32,
     elapsed: PlayTime,
     status: Status,
+    undo: Vec<Step>,
+    log: Vec<Logged>,
 }
 
 impl Game {
@@ -198,6 +249,8 @@ impl Game {
             moves,
             elapsed,
             status,
+            undo: Vec::new(),
+            log: Vec::new(),
         }
     }
 
@@ -240,6 +293,19 @@ impl Game {
         self.status
     }
 
+    /// Every accepted action that changed the game, oldest first. Actions
+    /// with nothing to do are not here, and neither are refusals.
+    #[must_use]
+    pub fn log(&self) -> &[Logged] {
+        &self.log
+    }
+
+    /// Whether there is a step to undo.
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
     /// Applies an action at an elapsed play time.
     ///
     /// Every refusal is decided before the first change, so a refused action
@@ -261,10 +327,23 @@ impl Game {
         }
         let events = match action {
             Action::Rotate { pos, turn } => self.rotate(pos, turn)?,
+            Action::Mark { pos, annotation } => self.mark(pos, annotation)?,
+            Action::LockTentative => self
+                .bulk_mark(|mark| (mark == Annotation::Tentative).then_some(Annotation::Locked))?,
+            Action::ClearTentative => {
+                self.bulk_mark(|mark| (mark == Annotation::Tentative).then_some(Annotation::None))?
+            }
+            Action::ClearAnnotations => {
+                self.bulk_mark(|mark| (mark != Annotation::None).then_some(Annotation::None))?
+            }
+            Action::Undo => self.undo()?,
             Action::Pause => self.set_paused(true),
             Action::Resume => self.set_paused(false),
         };
         self.elapsed = at;
+        if !events.is_empty() {
+            self.log.push(Logged { at, action });
+        }
         Ok(events)
     }
 
@@ -283,12 +362,7 @@ impl Game {
     }
 
     fn rotate(&mut self, pos: Pos, turn: Turn) -> Result<Vec<Event>, Refusal> {
-        if self.status == Status::Paused {
-            return Err(Refusal::Paused);
-        }
-        if !self.board.contains(pos) {
-            return Err(Refusal::OutsideBoard(pos));
-        }
+        self.check_piece(pos)?;
         let piece = self.board.piece_at(pos).ok_or(Refusal::EmptyCell(pos))?;
         if self.annotation_at(pos) == Annotation::Locked {
             return Err(Refusal::Locked(pos));
@@ -297,9 +371,93 @@ impl Game {
             return Ok(Vec::new());
         }
         self.board.rotate(pos, turn);
-        self.moves += 1;
+        self.moves = self.moves.saturating_add(1);
+        self.undo.push(Step::Rotated { pos, turn });
         let mut events = vec![Event::Rotated { pos, turn }];
         events.extend(self.refresh_liveness());
+        Ok(events)
+    }
+
+    /// Checks that a board action may proceed: not paused, and a piece is there.
+    fn check_piece(&self, pos: Pos) -> Result<usize, Refusal> {
+        if self.status == Status::Paused {
+            return Err(Refusal::Paused);
+        }
+        let index = self.board.index(pos).ok_or(Refusal::OutsideBoard(pos))?;
+        self.board.piece_at(pos).ok_or(Refusal::EmptyCell(pos))?;
+        Ok(index)
+    }
+
+    fn mark(&mut self, pos: Pos, annotation: Annotation) -> Result<Vec<Event>, Refusal> {
+        let index = self.check_piece(pos)?;
+        let Some(slot) = self.annotations.get_mut(index) else {
+            return Ok(Vec::new());
+        };
+        if *slot == annotation {
+            return Ok(Vec::new());
+        }
+        self.undo.push(Step::Marked(vec![(index, *slot)]));
+        *slot = annotation;
+        Ok(vec![Event::Annotated { pos, annotation }])
+    }
+
+    /// Changes every mark that `change` maps to a new value, as one undo step.
+    fn bulk_mark(
+        &mut self,
+        change: impl Fn(Annotation) -> Option<Annotation>,
+    ) -> Result<Vec<Event>, Refusal> {
+        if self.status == Status::Paused {
+            return Err(Refusal::Paused);
+        }
+        let mut previous = Vec::new();
+        let mut positions = Vec::new();
+        for pos in self.board.positions() {
+            let Some(index) = self.board.index(pos) else {
+                continue;
+            };
+            let Some(slot) = self.annotations.get_mut(index) else {
+                continue;
+            };
+            if let Some(new) = change(*slot) {
+                previous.push((index, *slot));
+                positions.push(pos);
+                *slot = new;
+            }
+        }
+        if previous.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.undo.push(Step::Marked(previous));
+        Ok(vec![Event::AnnotationsChanged { positions }])
+    }
+
+    fn undo(&mut self) -> Result<Vec<Event>, Refusal> {
+        if self.status == Status::Paused {
+            return Err(Refusal::Paused);
+        }
+        let Some(step) = self.undo.pop() else {
+            return Ok(Vec::new());
+        };
+        let mut events = vec![Event::Undone];
+        match step {
+            Step::Rotated { pos, turn } => {
+                self.board.rotate(pos, turn.inverse());
+                self.moves = self.moves.saturating_sub(1);
+                events.extend(self.refresh_liveness());
+            }
+            Step::Marked(previous) => {
+                let mut positions = Vec::new();
+                for (index, annotation) in previous {
+                    if let Some(slot) = self.annotations.get_mut(index) {
+                        *slot = annotation;
+                    }
+                    if let Some(pos) = self.board.positions().nth(index) {
+                        positions.push(pos);
+                    }
+                }
+                events.push(Event::AnnotationsChanged { positions });
+            }
+        }
         Ok(events)
     }
 
@@ -497,19 +655,256 @@ mod tests {
         );
     }
 
+    fn mark(col: u8, row: u8, annotation: Annotation) -> Action {
+        Action::Mark {
+            pos: Pos::new(col, row),
+            annotation,
+        }
+    }
+
+    fn marks(game: &Game) -> Vec<Annotation> {
+        game.board()
+            .positions()
+            .map(|pos| game.annotation_at(pos))
+            .collect()
+    }
+
+    #[test]
+    fn marking_is_free_and_a_lock_blocks_rotation_until_removed() {
+        let mut game = example();
+
+        let events = game.apply(mark(0, 0, Annotation::Locked), at(1)).unwrap();
+        assert_eq!(
+            events,
+            [Event::Annotated {
+                pos: Pos::new(0, 0),
+                annotation: Annotation::Locked
+            }]
+        );
+        assert_eq!(game.moves(), 0);
+        assert_eq!(
+            game.apply(left(0, 0), at(2)),
+            Err(Refusal::Locked(Pos::new(0, 0)))
+        );
+
+        game.apply(mark(0, 0, Annotation::Tentative), at(3))
+            .unwrap();
+        assert!(
+            game.apply(left(0, 0), at(4)).is_ok(),
+            "a tentative piece still turns"
+        );
+    }
+
+    #[test]
+    fn marking_an_empty_or_missing_cell_is_refused() {
+        let board = board_from_glyphs(false, (1, 1), &["···", "·╷·", "·╷·"]).unwrap();
+        let mut game = Game::new(board);
+
+        assert_eq!(
+            game.apply(mark(0, 0, Annotation::Locked), at(0)),
+            Err(Refusal::EmptyCell(Pos::new(0, 0)))
+        );
+        assert_eq!(
+            game.apply(mark(7, 7, Annotation::Locked), at(0)),
+            Err(Refusal::OutsideBoard(Pos::new(7, 7)))
+        );
+    }
+
+    #[test]
+    fn bulk_actions_are_one_undo_step_each() {
+        let mut game = example();
+        game.apply(mark(0, 0, Annotation::Tentative), at(1))
+            .unwrap();
+        game.apply(mark(2, 0, Annotation::Tentative), at(2))
+            .unwrap();
+        game.apply(mark(0, 1, Annotation::Locked), at(3)).unwrap();
+
+        let events = game.apply(Action::LockTentative, at(4)).unwrap();
+        assert_eq!(
+            events,
+            [Event::AnnotationsChanged {
+                positions: [Pos::new(2, 0), Pos::new(0, 0)].into_iter().rev().collect()
+            }]
+        );
+        assert_eq!(game.annotation_at(Pos::new(0, 0)), Annotation::Locked);
+
+        game.apply(Action::Undo, at(5)).unwrap();
+        assert_eq!(game.annotation_at(Pos::new(0, 0)), Annotation::Tentative);
+        assert_eq!(game.annotation_at(Pos::new(2, 0)), Annotation::Tentative);
+        assert_eq!(game.annotation_at(Pos::new(0, 1)), Annotation::Locked);
+
+        game.apply(Action::ClearTentative, at(6)).unwrap();
+        assert_eq!(game.annotation_at(Pos::new(0, 0)), Annotation::None);
+        assert_eq!(game.annotation_at(Pos::new(0, 1)), Annotation::Locked);
+        game.apply(Action::ClearAnnotations, at(7)).unwrap();
+        assert_eq!(game.annotation_at(Pos::new(0, 1)), Annotation::None);
+    }
+
+    #[test]
+    fn undoing_a_rotation_refunds_the_move_but_not_the_time() {
+        let mut game = example();
+        game.apply(left(0, 0), at(1000)).unwrap();
+        assert_eq!(game.moves(), 1);
+
+        let events = game.apply(Action::Undo, at(2500)).unwrap();
+
+        assert_eq!(events, [Event::Undone]);
+        assert_eq!(game.moves(), 0);
+        assert_eq!(game.elapsed(), at(2500));
+        assert_eq!(game.board(), example().board());
+    }
+
+    #[test]
+    fn undo_is_refused_while_paused_and_after_a_win() {
+        let mut game = example();
+        game.apply(left(0, 0), at(1)).unwrap();
+        game.apply(Action::Pause, at(2)).unwrap();
+        assert_eq!(game.apply(Action::Undo, at(3)), Err(Refusal::Paused));
+        assert_eq!(
+            game.apply(Action::ClearAnnotations, at(3)),
+            Err(Refusal::Paused)
+        );
+        game.apply(Action::Resume, at(4)).unwrap();
+        game.apply(left(1, 0), at(5)).unwrap();
+
+        assert_eq!(game.status(), Status::Won);
+        assert_eq!(game.apply(Action::Undo, at(6)), Err(Refusal::GameOver));
+    }
+
+    #[test]
+    fn actions_that_change_nothing_are_not_logged_or_undoable() {
+        let mut game = example();
+
+        assert_eq!(game.apply(Action::Undo, at(1)).unwrap(), []);
+        assert_eq!(game.apply(Action::Resume, at(2)).unwrap(), []);
+        assert_eq!(game.apply(left(1, 1), at(3)).unwrap(), []);
+        assert_eq!(game.apply(mark(0, 0, Annotation::None), at(4)).unwrap(), []);
+        assert_eq!(game.apply(Action::ClearAnnotations, at(5)).unwrap(), []);
+        assert_eq!(game.apply(Action::LockTentative, at(6)).unwrap(), []);
+        assert_eq!(
+            game.apply(left(9, 9), at(7)),
+            Err(Refusal::OutsideBoard(Pos::new(9, 9)))
+        );
+
+        assert_eq!(game.log(), []);
+        assert!(!game.can_undo());
+    }
+
+    #[test]
+    fn the_log_keeps_accepted_changes_with_their_times() {
+        let mut game = example();
+        game.apply(Action::Pause, at(10)).unwrap();
+        game.apply(Action::Resume, at(20)).unwrap();
+        game.apply(left(0, 0), at(30)).unwrap();
+        game.apply(Action::Undo, at(40)).unwrap();
+
+        let times: Vec<_> = game
+            .log()
+            .iter()
+            .map(|logged| (logged.at, logged.action))
+            .collect();
+
+        assert_eq!(
+            times,
+            [
+                (at(10), Action::Pause),
+                (at(20), Action::Resume),
+                (at(30), left(0, 0)),
+                (at(40), Action::Undo)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_locked_four_way_piece_is_refused_not_ignored() {
+        let mut game = example();
+        game.apply(mark(1, 1, Annotation::Locked), at(1)).unwrap();
+
+        assert_eq!(
+            game.apply(left(1, 1), at(2)),
+            Err(Refusal::Locked(Pos::new(1, 1)))
+        );
+    }
+
+    #[test]
+    fn undoing_a_mark_reports_the_marks_it_restored() {
+        let mut game = example();
+        game.apply(mark(0, 0, Annotation::Locked), at(1)).unwrap();
+
+        let events = game.apply(Action::Undo, at(2)).unwrap();
+
+        assert_eq!(
+            events,
+            [
+                Event::Undone,
+                Event::AnnotationsChanged {
+                    positions: [Pos::new(0, 0)].into()
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn the_move_count_saturates_instead_of_overflowing() {
+        let board = example().board().clone();
+        let mut game = Game::restore(board, &[], u32::MAX, PlayTime::ZERO).unwrap();
+
+        game.apply(left(0, 0), at(1)).unwrap();
+
+        assert_eq!(game.moves(), u32::MAX);
+    }
+
     fn arb_action() -> impl Strategy<Value = Action> {
         let turn = prop_oneof![Just(Turn::Clockwise), Just(Turn::CounterClockwise)];
+        let mark = prop_oneof![
+            Just(Annotation::None),
+            Just(Annotation::Tentative),
+            Just(Annotation::Locked)
+        ];
         prop_oneof![
             (0u8..10, 0u8..10, turn).prop_map(|(col, row, turn)| Action::Rotate {
                 pos: Pos::new(col, row),
                 turn
             }),
+            (0u8..10, 0u8..10, mark).prop_map(|(col, row, annotation)| Action::Mark {
+                pos: Pos::new(col, row),
+                annotation
+            }),
+            Just(Action::LockTentative),
+            Just(Action::ClearTentative),
+            Just(Action::ClearAnnotations),
+            Just(Action::Undo),
             Just(Action::Pause),
             Just(Action::Resume),
         ]
     }
 
     proptest! {
+        #[test]
+        fn undoing_every_step_restores_the_start(
+            board in arb_board(true),
+            steps in prop::collection::vec((arb_action(), 0u64..50), 0..40),
+        ) {
+            let start = Game::new(board);
+            prop_assume!(start.status() != Status::Won);
+            let mut game = start.clone();
+            let mut now = 0;
+            for (action, jump) in steps {
+                now += jump;
+                let _ = game.apply(action, at(now));
+            }
+            prop_assume!(game.status() != Status::Won);
+
+            let _ = game.apply(Action::Resume, at(now));
+            while game.can_undo() {
+                prop_assert!(!game.apply(Action::Undo, at(now)).unwrap().is_empty());
+            }
+
+            prop_assert_eq!(game.board(), start.board());
+            prop_assert_eq!(marks(&game), marks(&start));
+            prop_assert_eq!(game.moves(), start.moves());
+        }
+
         #[test]
         fn a_refused_action_leaves_the_game_unchanged(
             board in arb_board(true),

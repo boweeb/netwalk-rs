@@ -17,7 +17,7 @@ mod testing;
 pub mod time;
 
 pub use board::{Board, BoardError, Liveness, MAX_SIZE, MIN_SIZE, Pos};
-pub use game::{Action, Annotation, Event, Game, Refusal, RestoreError, Status};
+pub use game::{Action, Annotation, Event, Game, Logged, Refusal, RestoreError, Status};
 pub use piece::{Piece, PieceError, Side, Turn};
 pub use time::{PlayTime, TimeError};
 
