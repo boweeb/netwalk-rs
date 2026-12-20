@@ -143,6 +143,14 @@ fn an_embedded_snapshot_needs_no_other_file() {
 }
 
 #[test]
+fn control_characters_in_a_script_path_are_not_echoed_raw() {
+    let (code, _, stderr) = run(Path::new("no\u{1b}[2J\nsuch.replay"), &elsewhere());
+    assert_eq!(code, 2);
+    assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr:?}");
+}
+
+#[test]
 fn a_missing_script_argument_exits_2() {
     let output = netwalk(&["run".as_ref()], &elsewhere());
     assert_eq!(output.status.code(), Some(2));

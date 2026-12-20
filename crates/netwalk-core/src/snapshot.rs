@@ -598,7 +598,21 @@ impl Parser {
 /// A puzzle code is one trimmed line with no control characters, so that
 /// printing it cannot manipulate a terminal.
 pub(crate) fn printable_code(code: &str) -> bool {
-    !code.is_empty() && code.trim() == code && !code.chars().any(char::is_control)
+    !code.is_empty()
+        && code.trim() == code
+        && !code
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format(c))
+}
+
+/// Format characters that change how text is displayed without being seen,
+/// such as the ones that reorder text direction. A code containing them could
+/// make a printed line read differently from what it holds.
+fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
+    )
 }
 
 fn number_or(value: &str, line: usize, keyword: &'static str) -> Result<u32, ParseError> {
@@ -966,6 +980,15 @@ not live 0,0 1,0
             let damaged: String = chars.into_iter().collect();
 
             let _ = Snapshot::parse(&damaged);
+        }
+    }
+
+    #[test]
+    fn a_puzzle_code_may_not_hide_text_direction_changes() {
+        for hidden in ['\u{202E}', '\u{200F}', '\u{2066}', '\u{FEFF}'] {
+            let text = EXAMPLE.replace("par 2", &alloc::format!("par 2\npuzzle ab{hidden}cd"));
+            let error = Snapshot::parse(&text).unwrap_err();
+            assert_eq!(error.kind, ParseErrorKind::InvalidPuzzleCode, "{hidden:?}");
         }
     }
 }

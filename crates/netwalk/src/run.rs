@@ -1,7 +1,7 @@
 //! The `run` command: play a script and say how it went.
 
 use netwalk_core::Status;
-use netwalk_session::{RunError, Summary, load_script};
+use netwalk_session::{RunError, Summary, display_path, load_script};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -26,17 +26,17 @@ pub fn execute(path: &Path) -> ExitCode {
     };
     match netwalk_session::run(&script.replay, &script.start) {
         Ok(summary) => {
-            println!("ok: {}: {}", path.display(), describe(&summary));
+            println!("ok: {}: {}", display_path(path), describe(&summary));
             ExitCode::from(PASSED)
         }
         Err(RunError::Failed(failure)) => {
-            println!("FAIL: {}: {failure}", path.display());
+            println!("FAIL: {}: {failure}", display_path(path));
             println!();
             print!("{}", failure.snapshot);
             ExitCode::from(FAILED)
         }
         Err(error @ RunError::BadStart(_)) => {
-            eprintln!("error: {}: {error}", path.display());
+            eprintln!("error: {}: {error}", display_path(path));
             ExitCode::from(INVALID_INPUT)
         }
         Err(error @ RunError::SessionLost) => {

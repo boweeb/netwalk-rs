@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-20T19:25:55Z'
-updated_date: '2026-12-20T21:44:24Z'
+updated_date: '2026-12-20T22:08:30Z'
 labels:
   - effort
 dependencies:
@@ -41,6 +41,8 @@ Build step 2. Once scripts run, later efforts can use them as tests. This includ
 
 <!-- SECTION:NOTES:BEGIN -->
 Evidence: cargo run -p netwalk -- run crates/netwalk/tests/fixtures/prd.replay prints ok and exits 0; integration test the_prd_replay_passes_from_any_directory. Reviewer findings fixed: runner cursor no longer moves backward on a refused earlier time; from_file validates paths; header rejects leading whitespace; TDD notes scripts are trusted.
+
+Review follow-up (PR #5, sourcery-ai): paths escaped in CLI output, 64 MiB file cap, late descriptive headers rejected, empty position lists fail, bidi/invisible format characters rejected in codes, untimed actions follow the game's own time, closing elapsed reported.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

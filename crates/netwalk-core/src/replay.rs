@@ -72,6 +72,8 @@ pub enum Mismatch {
     NotWon,
     /// The game should not have been won.
     Won,
+    /// The expectation lists no positions, so it checks nothing.
+    NoPositions,
     /// The move count was different.
     Moves {
         /// What the script expected.
@@ -85,6 +87,7 @@ impl fmt::Display for Mismatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Mismatch::NoPiece(pos) => write!(f, "there is no piece at {pos}"),
+            Mismatch::NoPositions => write!(f, "the expectation names no positions"),
             Mismatch::NotLive(pos) => write!(f, "expected {pos} to be live, but it is not"),
             Mismatch::Live(pos) => write!(f, "expected {pos} not to be live, but it is"),
             Mismatch::NotWon => write!(f, "expected the game to be won, but it is not"),
@@ -107,6 +110,10 @@ impl Expectation {
     /// too, so a mistyped position cannot make an expectation pass quietly.
     pub fn check(&self, game: &Game) -> Result<(), Mismatch> {
         let check_each = |positions: &[Pos], wanted: bool| {
+            // A list with nothing in it would pass without checking anything.
+            if positions.is_empty() {
+                return Err(Mismatch::NoPositions);
+            }
             for &pos in positions {
                 if game.board().piece_at(pos).is_none() {
                     return Err(Mismatch::NoPiece(pos));
@@ -213,7 +220,9 @@ impl Replay {
     /// A replay of a game from a starting snapshot: the shape of a recording.
     ///
     /// Every action carries its time, so playing it back gives the same game
-    /// however the steps are paced.
+    /// however the steps are paced. A recording ends at its last action. A
+    /// caller that also knows the time that passed afterward, such as a
+    /// suspended game, adds it with [`Replay::with_elapsed`].
     #[must_use]
     pub fn recording(start: Snapshot, log: &[Logged]) -> Replay {
         let steps = log
@@ -536,7 +545,7 @@ impl Parser {
             match keyword {
                 "rules" => self.rules_line(number, value)?,
                 "origin" => {
-                    self.only_before_steps(number, "origin")?;
+                    self.only_before_start(number, "origin")?;
                     let origin = match value {
                         "puzzle" => Origin::Puzzle,
                         "snapshot" => Origin::Snapshot,
@@ -546,7 +555,7 @@ impl Parser {
                     once(&mut self.origin, number, "origin", origin)?;
                 }
                 "level" => {
-                    self.only_before_steps(number, "level")?;
+                    self.only_before_start(number, "level")?;
                     if value.is_empty() {
                         return fail(number, ReplayErrorKind::MissingValue("level"));
                     }
@@ -615,8 +624,17 @@ impl Parser {
         }
     }
 
+    /// The descriptive lines come before `start`, which comes before the steps.
+    fn only_before_start(&self, number: usize, keyword: &'static str) -> Result<(), ReplayError> {
+        if self.start.is_none() {
+            Ok(())
+        } else {
+            fail(number, ReplayErrorKind::LateHeader(keyword))
+        }
+    }
+
     fn rules_line(&mut self, number: usize, value: &str) -> Result<(), ReplayError> {
-        self.only_before_steps(number, "rules")?;
+        self.only_before_start(number, "rules")?;
         if value.is_empty() {
             return fail(number, ReplayErrorKind::MissingValue("rules"));
         }
@@ -1105,6 +1123,34 @@ elapsed 0:09.250
     }
 
     #[test]
+    fn descriptive_lines_must_come_before_start() {
+        for keyword in ["rules 1", "origin puzzle", "level easy"] {
+            let error = error_of(&format!("replay 1\nstart snapshot a\n{keyword}\n"));
+            assert_eq!(error.line, 3, "{keyword}");
+            assert!(
+                matches!(error.kind, ReplayErrorKind::LateHeader(_)),
+                "{keyword}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_expectation_with_no_positions_fails_instead_of_passing() {
+        let game = Snapshot::parse(EXAMPLE_SNAPSHOT)
+            .unwrap()
+            .into_game()
+            .unwrap();
+        assert_eq!(
+            Expectation::Live(vec![]).check(&game),
+            Err(Mismatch::NoPositions)
+        );
+        assert_eq!(
+            Expectation::NotLive(vec![]).check(&game),
+            Err(Mismatch::NoPositions)
+        );
+    }
+
+    #[test]
     fn a_script_may_omit_the_rules_line() {
         let replay = Replay::parse("replay 1\nstart snapshot a\n").unwrap();
         assert_eq!(replay.rules(), RULES_VERSION);
@@ -1310,7 +1356,7 @@ elapsed 0:09.250
 
     #[test]
     fn a_level_must_be_one_printable_line() {
-        for level in ["", " easy", "easy ", "a\nb", "a\u{1b}b"] {
+        for level in ["", " easy", "easy ", "a\nb", "a\u{1b}b", "a\u{202E}b"] {
             assert_eq!(
                 Replay::from_file("a").unwrap().with_level(level),
                 Err(InvalidLevel),

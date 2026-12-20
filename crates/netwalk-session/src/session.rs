@@ -37,7 +37,7 @@ enum Message {
     Step {
         line: usize,
         step: Step,
-        reply: Sender<Result<(), Failure>>,
+        reply: Sender<Result<PlayTime, Failure>>,
     },
     /// Stop and hand the game back.
     Shutdown,
@@ -78,7 +78,11 @@ impl SessionHandle {
     }
 
     /// Plays one step and waits for the session's verdict.
-    pub(crate) fn play(&self, line: usize, step: Step) -> Result<Result<(), Failure>, SessionLost> {
+    pub(crate) fn play(
+        &self,
+        line: usize,
+        step: Step,
+    ) -> Result<Result<PlayTime, Failure>, SessionLost> {
         let (reply, verdict) = mpsc::channel();
         self.inbox
             .send(Message::Step { line, step, reply })
@@ -109,7 +113,9 @@ impl Session {
         self.game
     }
 
-    fn step(&mut self, line: usize, step: Step) -> Result<(), Failure> {
+    /// Plays a step. On a pass, says where the game's own time now stands,
+    /// which is where an untimed action that follows belongs.
+    fn step(&mut self, line: usize, step: Step) -> Result<PlayTime, Failure> {
         let kind = match step {
             Step::Action {
                 action,
@@ -118,13 +124,13 @@ impl Session {
             } => {
                 self.clock.advance_to(at);
                 match (self.game.apply(action, self.clock.now()), expect_refused) {
-                    (Ok(_), false) | (Err(_), true) => return Ok(()),
+                    (Ok(_), false) | (Err(_), true) => return Ok(self.game.elapsed()),
                     (Ok(_), true) => FailureKind::NotRefused,
                     (Err(refusal), false) => FailureKind::Refused(refusal),
                 }
             }
             Step::Expect(expectation) => match expectation.check(&self.game) {
-                Ok(()) => return Ok(()),
+                Ok(()) => return Ok(self.game.elapsed()),
                 Err(mismatch) => FailureKind::Expectation(mismatch),
             },
         };

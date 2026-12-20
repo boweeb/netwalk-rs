@@ -110,21 +110,17 @@ pub fn run(replay: &Replay, start: &Snapshot) -> Result<Summary, RunError> {
     let mut outcome = Ok(());
     for step in replay.steps() {
         let message = match &step.kind {
-            StepKind::Action(timed) => {
-                let at = timed.at.unwrap_or(cursor);
-                // A refused action with an earlier time must not pull the next
-                // untimed action back before the game's latest time.
-                cursor = cursor.max(at);
-                Step::Action {
-                    action: timed.action,
-                    at,
-                    expect_refused: timed.expect_refused,
-                }
-            }
+            StepKind::Action(timed) => Step::Action {
+                action: timed.action,
+                at: timed.at.unwrap_or(cursor),
+                expect_refused: timed.expect_refused,
+            },
             StepKind::Expect(expectation) => Step::Expect(expectation.clone()),
         };
         match session.play(step.line, message) {
-            Ok(Ok(())) => {}
+            // The game's own time decides what "immediately after" means, so
+            // an action that was turned down does not move it.
+            Ok(Ok(now)) => cursor = now,
             Ok(Err(failure)) => {
                 outcome = Err(RunError::Failed(failure));
                 break;
@@ -139,10 +135,16 @@ pub fn run(replay: &Replay, start: &Snapshot) -> Result<Summary, RunError> {
     // Always stop the thread, so that a failure leaves nothing running.
     let game = session.finish()?;
     outcome?;
+    // Time can pass after the last action, as a suspended game records. A
+    // won game's clock has stopped, so it keeps its winning time.
+    let elapsed = match (game.status(), replay.elapsed()) {
+        (Status::Won, _) | (_, None) => game.elapsed(),
+        (_, Some(declared)) => game.elapsed().max(declared),
+    };
     Ok(Summary {
         steps: replay.steps().len(),
         moves: game.moves(),
-        elapsed: game.elapsed(),
+        elapsed,
         status: game.status(),
     })
 }
@@ -278,6 +280,25 @@ expect moves 2
     fn a_refused_earlier_time_does_not_move_the_next_untimed_action_back() {
         let summary = play(
             "replay 1\nstart snapshot a\n0:05 undo\n0:01 undo\nexpect refused\nrotate 0,0 left\n",
+        )
+        .unwrap();
+        assert_eq!(summary.elapsed, PlayTime::from_millis(5000));
+    }
+
+    #[test]
+    fn the_closing_elapsed_time_is_reported_unless_the_game_was_won() {
+        let open = play("replay 1\nstart snapshot a\n0:01 pause\nelapsed 0:09.500\n").unwrap();
+        assert_eq!(open.elapsed, PlayTime::from_millis(9500));
+        let won = play(&format!("{PRD_REPLAY}elapsed 0:09.500\n")).unwrap();
+        assert_eq!(won.elapsed, PlayTime::from_millis(3000));
+    }
+
+    #[test]
+    fn an_accepted_earlier_action_after_a_refused_later_one_sets_the_next_untimed_time() {
+        // The refused 0:09 attempt does not count. The game is at 0:05 when
+        // the untimed action runs, so it is not left waiting at 0:09.
+        let summary = play(
+            "replay 1\nstart snapshot a\n0:05 undo\n0:09 rotate 2,1 left\nexpect refused\nundo\n",
         )
         .unwrap();
         assert_eq!(summary.elapsed, PlayTime::from_millis(5000));
