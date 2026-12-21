@@ -23,10 +23,13 @@ data-encoding = { version = "2.11.1", default-features = false, features = ["all
 etcetera = "0.11.0"
 getrandom = "0.4.4"
 proptest = "1.12.0"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 signal-hook = "0.4.6"
 tempfile = "3.27.0"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "std"] }
 # Generic parsing only, which works without the standard library.
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
 
