@@ -5,8 +5,8 @@ use super::{Current, Session};
 use crate::client::ConnectionId;
 use crate::generation;
 use netwalk_core::{
-    Action, CodeGenerateError, GENERATOR_VERSION, Game, GenerateError, Level, PlayTime, Puzzle,
-    PuzzleCode, Snapshot, Status,
+    Action, CodeGenerateError, GENERATOR_VERSION, Game, GenerateError, Level, Origin, PlayTime,
+    Puzzle, PuzzleCode, Snapshot,
 };
 use netwalk_protocol::{LevelRef, Payload, Refusal, ServerMessage, StartSource};
 use std::sync::Arc;
@@ -19,7 +19,6 @@ pub(super) struct Job {
     /// Who asked, and under which request identifier.
     requester: ConnectionId,
     request: u64,
-    code: PuzzleCode,
     level: Option<LevelRef>,
     pub(super) cancel: Arc<AtomicBool>,
 }
@@ -79,10 +78,7 @@ impl Session {
             Ok(checked) => checked,
             Err(refusal) => return Some(Err(refusal)),
         };
-        let unfinished = self
-            .current
-            .as_ref()
-            .is_some_and(|current| current.game.status() != Status::Won);
+        let unfinished = self.current.as_ref().is_some_and(Current::is_unfinished);
         if unfinished && !discard {
             return Some(Err(Refusal::UnfinishedGame));
         }
@@ -142,6 +138,7 @@ impl Session {
     fn replace(&mut self, current: Current) {
         self.clock.reset(current.game.elapsed());
         self.current = Some(current);
+        self.clear_slot();
         self.sync_clock();
         self.publish();
     }
@@ -172,7 +169,6 @@ impl Session {
             number: self.jobs,
             requester,
             request,
-            code,
             level,
             cancel,
         });
@@ -199,11 +195,9 @@ impl Session {
                     let _ = game.apply(Action::Pause, PlayTime::ZERO);
                 }
                 self.replace(Current {
-                    game,
-                    par: Some(puzzle.par()),
-                    puzzle: Some(job.code.to_string()),
                     level: job.level.clone(),
-                    solved_on_load: false,
+                    origin: Origin::Puzzle,
+                    ..Current::from_snapshot(game, &puzzle.snapshot())
                 });
                 Ok(())
             }

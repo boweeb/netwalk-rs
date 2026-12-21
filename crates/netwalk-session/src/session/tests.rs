@@ -5,6 +5,8 @@ use super::*;
 use crate::outbox::REPLY_CAPACITY;
 use netwalk_protocol::{self as protocol, Event, StartSource, Status as View};
 
+mod suspend;
+
 /// The PRD's example position, two turns from solved.
 const EXAMPLE: &str = "\
 snapshot 1
@@ -84,7 +86,7 @@ fn session_with(clock: Clock) -> Session {
     let start = Snapshot::parse(EXAMPLE).unwrap();
     let current = Current::from_snapshot(start.into_game().unwrap(), &start);
     let (inbox, _) = mpsc::channel();
-    Session::new(Some(current), clock, Levels::default(), inbox)
+    Session::new(Some(current), clock, Config::default(), inbox)
 }
 
 /// A real clock, whose instants the tests choose.
@@ -379,7 +381,7 @@ fn a_snapshot_records_the_time_at_which_it_is_taken() {
 #[test]
 fn requests_without_a_game_are_refused() {
     let (inbox, _) = mpsc::channel();
-    let mut session = Session::new(None, Clock::real(PlayTime::ZERO), Levels::default(), inbox);
+    let mut session = Session::new(None, Clock::real(PlayTime::ZERO), Config::default(), inbox);
     let peer = Peer::connect(&mut session, 1);
     peer.hello(&mut session);
 
@@ -589,7 +591,7 @@ fn generator(game: bool) -> (Session, Peer, Receiver<Message>) {
     let mut session = Session::new(
         current,
         Clock::real(PlayTime::ZERO),
-        Levels::default(),
+        Config::default(),
         inbox,
     );
     session.seed = || Ok(4);
@@ -984,7 +986,11 @@ fn the_level_list_has_built_in_levels_then_custom_ones() {
         .warnings
         .push("custom levels: one was skipped".to_string());
     let (inbox, _) = mpsc::channel();
-    let mut session = Session::new(None, Clock::real(PlayTime::ZERO), levels, inbox);
+    let config = Config {
+        levels,
+        ..Config::default()
+    };
+    let mut session = Session::new(None, Clock::real(PlayTime::ZERO), config, inbox);
     let peer = Peer::connect(&mut session, 1);
     peer.hello(&mut session);
 
@@ -1005,7 +1011,7 @@ fn the_level_list_has_built_in_levels_then_custom_ones() {
 /// The worker and the session thread together.
 #[test]
 fn a_running_session_generates_a_game() {
-    let handle = start(Levels::default()).unwrap();
+    let handle = start(Config::default()).unwrap();
     let (sender, receiver) = handle.connect();
     sender
         .send(ClientMessage::Hello {
@@ -1030,7 +1036,7 @@ fn a_running_session_generates_a_game() {
 /// The same path an embedded frontend takes, through the thread.
 #[test]
 fn a_client_of_a_running_session_is_served_and_then_closed() {
-    let handle = start(Levels::default()).unwrap();
+    let handle = start(Config::default()).unwrap();
     let (sender, receiver) = handle.connect();
     sender
         .send(ClientMessage::Hello {

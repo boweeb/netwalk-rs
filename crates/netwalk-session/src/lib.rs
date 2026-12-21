@@ -12,13 +12,15 @@ mod runner;
 mod script;
 mod session;
 mod settings;
+mod signals;
 mod storage;
+mod suspend;
 mod translate;
 
 pub use client::{ClientReceiver, ClientSender, Disconnected};
 pub use clock::SuppliedClock;
 pub use runner::{Failure, FailureKind, RunError, Summary, run};
 pub use script::{LoadError, MAX_FILE_BYTES, Script, display_path, load_script};
-pub use session::{SessionHandle, SessionLost, start};
+pub use session::{Config, SessionHandle, SessionLost, ShutdownError, start};
 pub use settings::{Levels, Settings, SettingsError, load_levels, load_settings};
 pub use storage::{FileLock, Locations, replace_file};

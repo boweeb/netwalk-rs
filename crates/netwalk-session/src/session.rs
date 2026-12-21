@@ -10,10 +10,13 @@ use crate::clock::Clock;
 use crate::outbox::Outbox;
 use crate::runner::{Failure, FailureKind};
 use crate::settings::Levels;
+use crate::signals;
+use crate::storage::Locations;
+use crate::suspend::{Opened, Slot};
 use crate::translate;
 use netwalk_core::{
-    Action, Expectation, Game, GenerateError, Level, Limits, PlayTime, Puzzle, Score, Snapshot,
-    Status,
+    Action, Event, Expectation, Game, GenerateError, Level, Limits, Origin, PlayTime, Puzzle,
+    Score, Snapshot, Status,
 };
 use netwalk_protocol::{
     ClientMessage, GameResult, LevelRef, PROTOCOL_VERSION, Payload, Refusal, Rejection, Role,
@@ -97,6 +100,17 @@ impl Drop for Client {
     }
 }
 
+/// What a host gives a session. The default offers the built-in levels and
+/// touches no files.
+#[derive(Clone, Debug, Default)]
+pub struct Config {
+    /// The levels on offer. Their warnings are shown to the player.
+    pub levels: Levels,
+    /// Where the player's files live. Without it the session never restores
+    /// or saves anything, as for playback and tests.
+    pub locations: Option<Locations>,
+}
+
 /// The game being played, with what the core does not keep about it.
 #[derive(Debug)]
 pub(crate) struct Current {
@@ -104,6 +118,10 @@ pub(crate) struct Current {
     pub(crate) par: Option<u32>,
     pub(crate) puzzle: Option<String>,
     pub(crate) level: Option<LevelRef>,
+    /// The position the game's log starts from.
+    pub(crate) start: Snapshot,
+    /// Whether it began as a puzzle, which alone can be ranked.
+    pub(crate) origin: Origin,
     /// The board was solved before anyone played it, so it earns no score.
     pub(crate) solved_on_load: bool,
 }
@@ -117,7 +135,13 @@ impl Current {
             par: start.par(),
             puzzle: start.puzzle().map(str::to_string),
             level: None,
+            start: start.clone(),
+            origin: Origin::Snapshot,
         }
+    }
+
+    fn is_unfinished(&self) -> bool {
+        self.game.status() != Status::Won
     }
 }
 
@@ -136,7 +160,14 @@ struct Session {
     /// The number of the latest update.
     number: u64,
     levels: Vec<Level>,
+    /// What was wrong with the levels the host supplied.
     warnings: Vec<String>,
+    /// The hold on the suspended game.
+    slot: Slot,
+    /// What is wrong with the suspended game, if anything.
+    slot_warning: Option<String>,
+    /// Why the game could not be saved when the session was told to stop.
+    unsaved: Option<String>,
     /// The limits that define the generator, except in tests.
     limits: Limits,
     /// Where the seed of a new puzzle comes from.
@@ -154,7 +185,7 @@ struct Session {
 pub struct SessionHandle {
     inbox: Sender<Message>,
     /// `None` once joined.
-    thread: Option<JoinHandle<Option<Current>>>,
+    thread: Option<JoinHandle<Ended>>,
     connections: AtomicU64,
 }
 
@@ -170,21 +201,48 @@ impl fmt::Display for SessionLost {
 
 impl std::error::Error for SessionLost {}
 
-/// Starts a session with no game, offering these levels. Their warnings are
-/// shown to the player.
+/// What the session thread hands back.
+#[derive(Debug)]
+struct Ended {
+    current: Option<Current>,
+    unsaved: Option<String>,
+}
+
+/// How a session that was asked to stop can have failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShutdownError {
+    /// The session thread stopped unexpectedly. That is a bug.
+    Lost,
+    /// There was an unfinished game, and it could not be saved.
+    NotSaved(String),
+}
+
+impl fmt::Display for ShutdownError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ShutdownError::Lost => write!(f, "{SessionLost}"),
+            ShutdownError::NotSaved(why) => write!(f, "the game was not saved: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for ShutdownError {}
+
+/// Starts a session. It restores the suspended game, paused, when it can hold
+/// the slot, and has no game otherwise.
 ///
 /// # Errors
 ///
 /// Fails when the system cannot start a thread.
-pub fn start(levels: Levels) -> io::Result<SessionHandle> {
-    SessionHandle::spawn(None, Clock::real(PlayTime::ZERO), levels)
+pub fn start(config: Config) -> io::Result<SessionHandle> {
+    SessionHandle::spawn(None, Clock::real(PlayTime::ZERO), config)
 }
 
 impl SessionHandle {
     /// Starts the thread, which owns the game from now on.
-    fn spawn(current: Option<Current>, clock: Clock, levels: Levels) -> io::Result<SessionHandle> {
+    fn spawn(current: Option<Current>, clock: Clock, config: Config) -> io::Result<SessionHandle> {
         let (inbox, messages) = mpsc::channel();
-        let session = Session::new(current, clock, levels, inbox.clone());
+        let session = Session::new(current, clock, config, inbox.clone());
         let thread = thread::Builder::new()
             .name("session".to_string())
             .spawn(move || session.run(&messages))?;
@@ -199,7 +257,7 @@ impl SessionHandle {
     pub(crate) fn playback(game: Game, start: &Snapshot) -> io::Result<SessionHandle> {
         let clock = Clock::supplied(game.elapsed());
         let current = Current::from_snapshot(game, start);
-        SessionHandle::spawn(Some(current), clock, Levels::default())
+        SessionHandle::spawn(Some(current), clock, Config::default())
     }
 
     /// Opens a connection. The client's first message must be its greeting.
@@ -227,6 +285,18 @@ impl SessionHandle {
         (sender, receiver)
     }
 
+    /// Makes a terminal hangup, interrupt, or termination signal shut the
+    /// session down as [`SessionHandle::shutdown`] does. Clients see their
+    /// connections close, and the host then calls `shutdown` to learn whether
+    /// the game was saved.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the signals cannot be watched.
+    pub fn shut_down_on_signals(&self) -> io::Result<()> {
+        signals::watch(&signals::TERMINATION, self.inbox.clone())
+    }
+
     /// Plays one step and waits for the session's verdict.
     pub(crate) fn play(
         &self,
@@ -242,20 +312,27 @@ impl SessionHandle {
 
     /// Stops the session and returns the game as it ended.
     pub(crate) fn finish(self) -> Result<Game, SessionLost> {
-        self.join()?.map(|current| current.game).ok_or(SessionLost)
+        let ended = self.join()?;
+        ended.current.map(|current| current.game).ok_or(SessionLost)
     }
 
-    /// Stops the session and waits for its thread. Dropping the handle also
-    /// stops it, without waiting or saying how it went.
+    /// Stops the session, which suspends an unfinished game, and waits for its
+    /// thread. Dropping the handle also stops it, without waiting or saying
+    /// how it went.
     ///
     /// # Errors
     ///
-    /// Fails when the session thread panicked, at any time.
-    pub fn shutdown(self) -> Result<(), SessionLost> {
-        self.join().map(|_| ())
+    /// Fails when the session thread panicked, at any time, or when the game
+    /// could not be saved.
+    pub fn shutdown(self) -> Result<(), ShutdownError> {
+        let ended = self.join().map_err(|_| ShutdownError::Lost)?;
+        match ended.unsaved {
+            Some(why) => Err(ShutdownError::NotSaved(why)),
+            None => Ok(()),
+        }
     }
 
-    fn join(mut self) -> Result<Option<Current>, SessionLost> {
+    fn join(mut self) -> Result<Ended, SessionLost> {
         // The thread may already be gone, and joining reports that.
         let _ = self.inbox.send(Message::Shutdown);
         let thread = self.thread.take().ok_or(SessionLost)?;
@@ -275,10 +352,21 @@ impl Session {
     fn new(
         current: Option<Current>,
         clock: Clock,
-        levels: Levels,
+        config: Config,
         inbox: Sender<Message>,
     ) -> Session {
         let now = Instant::now();
+        let Config { levels, locations } = config;
+        let opened = match locations {
+            Some(locations) => Slot::open(locations.suspended_file(), &levels.levels),
+            None => Opened {
+                slot: Slot::Absent,
+                game: None,
+                warning: None,
+            },
+        };
+        // A session that was given a game keeps it.
+        let current = current.or(opened.game);
         let mut session = Session {
             current,
             clock,
@@ -289,6 +377,9 @@ impl Session {
             number: 0,
             levels: levels.levels,
             warnings: levels.warnings,
+            slot: opened.slot,
+            slot_warning: opened.warning,
+            unsaved: None,
             limits: Limits::CURRENT,
             seed: start::random_seed,
             generating: None,
@@ -320,7 +411,34 @@ impl Session {
         }
     }
 
-    fn run(mut self, messages: &Receiver<Message>) -> Option<Current> {
+    /// The play time now. A won game's is final. Otherwise the clock may be
+    /// past the latest action.
+    fn play_time(&self, game: &Game) -> PlayTime {
+        if game.status() == Status::Won {
+            game.elapsed()
+        } else {
+            game.elapsed().max(self.clock.now(self.now))
+        }
+    }
+
+    /// Saves an unfinished game to the suspended slot.
+    fn suspend(&self) -> Result<(), String> {
+        match &self.current {
+            Some(current) if current.is_unfinished() => {
+                self.slot.save(current, self.play_time(&current.game))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Forgets the saved game, which the one being played has outlived.
+    fn clear_slot(&mut self) {
+        if let Err(why) = self.slot.clear() {
+            self.slot_warning = Some(why);
+        }
+    }
+
+    fn run(mut self, messages: &Receiver<Message>) -> Ended {
         while !self.quit {
             let due = IDLE_PUBLISH.saturating_sub(self.published.elapsed());
             match messages.recv_timeout(due) {
@@ -333,7 +451,10 @@ impl Session {
             }
             self.tick(Instant::now());
         }
-        self.current.take()
+        Ended {
+            current: self.current.take(),
+            unsaved: self.unsaved.take(),
+        }
     }
 
     fn handle(&mut self, message: Message) {
@@ -349,7 +470,12 @@ impl Session {
             Message::Client { id, message } => self.client(id, message),
             Message::Disconnect { id } => self.lose(id),
             Message::Generated { job, outcome } => self.generated(job, outcome),
-            Message::Shutdown => self.quit = true,
+            Message::Shutdown => {
+                // Saved first, so that a generation changes nothing.
+                self.unsaved = self.suspend().err();
+                self.abandon();
+                self.quit = true;
+            }
         }
     }
 
@@ -452,11 +578,7 @@ impl Session {
                 (id, Ok(Some(Payload::Levels(levels))))
             }
             ClientMessage::Snapshot { id } => (id, self.snapshot()),
-            ClientMessage::Quit { id, discard: _ } => {
-                self.abandon();
-                self.quit = true;
-                (id, Ok(None))
-            }
+            ClientMessage::Quit { id, discard } => (id, self.leave(discard)),
             ClientMessage::Scores { id, .. } | ClientMessage::Recording { id, .. } => {
                 (id, Err(Refusal::Unsupported))
             }
@@ -476,14 +598,29 @@ impl Session {
         self.send(id, reply);
     }
 
+    /// Ends the session at a client's request. It saves first, so that a
+    /// refusal leaves everything as it was, a generation included.
+    fn leave(&mut self, discard: bool) -> Result<Option<Payload>, Refusal> {
+        if !discard {
+            self.suspend()
+                .map_err(|message| Refusal::Failed { message })?;
+        }
+        self.abandon();
+        self.quit = true;
+        Ok(None)
+    }
+
     /// Applies an action at the clock's time, and publishes what it changed.
-    fn apply(&mut self, action: Action) -> Result<Vec<netwalk_core::Event>, Refusal> {
+    fn apply(&mut self, action: Action) -> Result<Vec<Event>, Refusal> {
         let current = self.current.as_mut().ok_or(Refusal::NoGame)?;
         let events = current
             .game
             .apply(action, self.clock.now(self.now))
             .map_err(translate::refusal)?;
         self.sync_clock();
+        if events.contains(&Event::Won) {
+            self.clear_slot();
+        }
         if !events.is_empty() {
             self.publish();
         }
@@ -523,7 +660,12 @@ impl Session {
     fn view(&self) -> Update {
         let mut update = Update {
             number: self.number,
-            warnings: self.warnings.clone(),
+            warnings: self
+                .warnings
+                .iter()
+                .chain(&self.slot_warning)
+                .cloned()
+                .collect(),
             ..Update::default()
         };
         if self.generating.is_some() {
@@ -538,14 +680,7 @@ impl Session {
             update.board = (game.status() != Status::Paused).then(|| translate::board(game));
         }
         update.moves = Some(game.moves());
-        // A won game's time is final. Otherwise the clock may be past the
-        // latest action.
-        let elapsed = if game.status() == Status::Won {
-            game.elapsed()
-        } else {
-            game.elapsed().max(self.clock.now(self.now))
-        };
-        update.elapsed_ms = Some(elapsed.as_millis());
+        update.elapsed_ms = Some(self.play_time(game).as_millis());
         update.clock_running = self.clock.is_running();
         update.level.clone_from(&current.level);
         update.par = current.par;
