@@ -1,4 +1,5 @@
 ---
+updated_date: '2026-12-21T16:19:19Z'
 id: decision-0002
 title: Workspace guardrails and dependency direction
 date: '2026-12-20T20:26:09Z'
@@ -25,7 +26,7 @@ A dependency that is declared for the intended direction but not yet used is mar
 <!-- SECTION:CONSEQUENCES:BEGIN -->
 `allow-unwrap-in-tests` covers test functions and `#[cfg(test)]` modules, but not helper functions in integration test files. Those need a local `#[allow]` with a reason.
 
-The minimum Rust version of 1.85 comes from `chacha20` and is not tested in CI, because CI builds with stable only.
+The minimum Rust version follows the pinned toolchain (decision-0015).
 <!-- SECTION:CONSEQUENCES:END -->
 
 ## Alternatives

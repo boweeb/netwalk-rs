@@ -20,13 +20,15 @@ A from-scratch Rust implementation of NetWalk, a single-player puzzle game. A se
 
 ## Development
 
-The Rust toolchain is the current stable release. Before sending a change, run what continuous integration runs:
+[`rust-toolchain.toml`](rust-toolchain.toml) pins the Rust toolchain, which `rustup` installs on first use. Before sending a change, run what continuous integration runs:
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
+
+To update the toolchain, crates, and actions, see [`docs/dependencies.md`](docs/dependencies.md).
 
 ## Documentation
 

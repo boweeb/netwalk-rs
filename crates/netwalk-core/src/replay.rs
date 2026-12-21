@@ -678,15 +678,15 @@ impl Parser {
         value: &str,
         lines: &mut impl Iterator<Item = (usize, &'a str)>,
     ) -> Result<Start, ReplayError> {
-        if let Some(code) = value.strip_prefix("puzzle") {
-            if code.is_empty() || code.starts_with(char::is_whitespace) {
-                return PuzzleCode::parse(code.trim())
-                    .map(Start::Puzzle)
-                    .map_err(|error| ReplayError {
-                        line: number,
-                        kind: ReplayErrorKind::InvalidCode(error),
-                    });
-            }
+        if let Some(code) = value.strip_prefix("puzzle")
+            && (code.is_empty() || code.starts_with(char::is_whitespace))
+        {
+            return PuzzleCode::parse(code.trim())
+                .map(Start::Puzzle)
+                .map_err(|error| ReplayError {
+                    line: number,
+                    kind: ReplayErrorKind::InvalidCode(error),
+                });
         }
         let path = match value.strip_prefix("snapshot") {
             Some("") => None,

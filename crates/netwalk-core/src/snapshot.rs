@@ -515,16 +515,16 @@ impl Parser {
                 };
                 line.push(cell);
             }
-            if let Some(first) = cells.first() {
-                if first.len() != line.len() {
-                    return fail(
-                        number,
-                        ParseErrorKind::RowWidth {
-                            expected: first.len(),
-                            actual: line.len(),
-                        },
-                    );
-                }
+            if let Some(first) = cells.first()
+                && first.len() != line.len()
+            {
+                return fail(
+                    number,
+                    ParseErrorKind::RowWidth {
+                        expected: first.len(),
+                        actual: line.len(),
+                    },
+                );
             }
             cells.push(line);
         }

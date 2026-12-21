@@ -220,7 +220,7 @@ impl PuzzleCode {
         if flags & !KNOWN_FLAGS != 0 {
             return Err(CodeError::UnknownFlags(flags & !KNOWN_FLAGS));
         }
-        let seed = seed.try_into().map(u64::from_le_bytes).unwrap_or_default();
+        let seed = seed.try_into().map_or_default(u64::from_le_bytes);
         let has = |flag: u8| flags & flag != 0;
         let rules = LevelRules::new(usize::from(*width), usize::from(*height))
             .map_err(CodeError::Size)?
@@ -285,9 +285,7 @@ impl PuzzleCode {
 impl fmt::Display for PuzzleCode {
     /// The code in groups of four characters, separated by hyphens.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = encoding()
-            .map(|encoding| encoding.encode(&self.bytes()))
-            .unwrap_or_default();
+        let text = encoding().map_or_default(|encoding| encoding.encode(&self.bytes()));
         for (index, group) in text.as_bytes().chunks(4).enumerate() {
             if index > 0 {
                 f.write_str("-")?;
