@@ -9,8 +9,12 @@ use crate::client::{ClientReceiver, ClientSender, ConnectionId};
 use crate::clock::Clock;
 use crate::outbox::Outbox;
 use crate::runner::{Failure, FailureKind};
+use crate::settings::Levels;
 use crate::translate;
-use netwalk_core::{Action, Expectation, Game, PlayTime, Score, Snapshot, Status};
+use netwalk_core::{
+    Action, Expectation, Game, GenerateError, Level, Limits, PlayTime, Puzzle, Score, Snapshot,
+    Status,
+};
 use netwalk_protocol::{
     ClientMessage, GameResult, LevelRef, PROTOCOL_VERSION, Payload, Refusal, Rejection, Role,
     ServerMessage, Update,
@@ -28,6 +32,7 @@ use std::time::{Duration, Instant};
 /// update soon catches up.
 const IDLE_PUBLISH: Duration = Duration::from_secs(1);
 
+mod start;
 #[cfg(test)]
 mod tests;
 
@@ -68,6 +73,12 @@ pub(crate) enum Message {
     },
     /// A client went away.
     Disconnect { id: ConnectionId },
+    /// A generation worker finished. No outcome means that it did not get to
+    /// the end.
+    Generated {
+        job: u64,
+        outcome: Option<Result<Puzzle, GenerateError>>,
+    },
     /// Stop and hand the game back.
     Shutdown,
 }
@@ -124,7 +135,17 @@ struct Session {
     controller: Option<ConnectionId>,
     /// The number of the latest update.
     number: u64,
+    levels: Vec<Level>,
     warnings: Vec<String>,
+    /// The limits that define the generator, except in tests.
+    limits: Limits,
+    /// Where the seed of a new puzzle comes from.
+    seed: fn() -> Result<u64, String>,
+    generating: Option<start::Job>,
+    /// How many generations have been started, to tell their reports apart.
+    jobs: u64,
+    /// The session's own inbox, for workers to report to.
+    inbox: Sender<Message>,
     quit: bool,
 }
 
@@ -149,19 +170,21 @@ impl fmt::Display for SessionLost {
 
 impl std::error::Error for SessionLost {}
 
-/// Starts a session with no game.
+/// Starts a session with no game, offering these levels. Their warnings are
+/// shown to the player.
 ///
 /// # Errors
 ///
 /// Fails when the system cannot start a thread.
-pub fn start() -> io::Result<SessionHandle> {
-    SessionHandle::spawn(Session::new(None, Clock::real(PlayTime::ZERO)))
+pub fn start(levels: Levels) -> io::Result<SessionHandle> {
+    SessionHandle::spawn(None, Clock::real(PlayTime::ZERO), levels)
 }
 
 impl SessionHandle {
     /// Starts the thread, which owns the game from now on.
-    fn spawn(session: Session) -> io::Result<SessionHandle> {
+    fn spawn(current: Option<Current>, clock: Clock, levels: Levels) -> io::Result<SessionHandle> {
         let (inbox, messages) = mpsc::channel();
+        let session = Session::new(current, clock, levels, inbox.clone());
         let thread = thread::Builder::new()
             .name("session".to_string())
             .spawn(move || session.run(&messages))?;
@@ -176,7 +199,7 @@ impl SessionHandle {
     pub(crate) fn playback(game: Game, start: &Snapshot) -> io::Result<SessionHandle> {
         let clock = Clock::supplied(game.elapsed());
         let current = Current::from_snapshot(game, start);
-        SessionHandle::spawn(Session::new(Some(current), clock))
+        SessionHandle::spawn(Some(current), clock, Levels::default())
     }
 
     /// Opens a connection. The client's first message must be its greeting.
@@ -249,7 +272,12 @@ impl Drop for SessionHandle {
 }
 
 impl Session {
-    fn new(current: Option<Current>, clock: Clock) -> Session {
+    fn new(
+        current: Option<Current>,
+        clock: Clock,
+        levels: Levels,
+        inbox: Sender<Message>,
+    ) -> Session {
         let now = Instant::now();
         let mut session = Session {
             current,
@@ -259,7 +287,13 @@ impl Session {
             clients: BTreeMap::new(),
             controller: None,
             number: 0,
-            warnings: Vec::new(),
+            levels: levels.levels,
+            warnings: levels.warnings,
+            limits: Limits::CURRENT,
+            seed: start::random_seed,
+            generating: None,
+            jobs: 0,
+            inbox,
             quit: false,
         };
         if let Some(current) = &session.current {
@@ -314,6 +348,7 @@ impl Session {
             }
             Message::Client { id, message } => self.client(id, message),
             Message::Disconnect { id } => self.lose(id),
+            Message::Generated { job, outcome } => self.generated(job, outcome),
             Message::Shutdown => self.quit = true,
         }
     }
@@ -399,16 +434,32 @@ impl Session {
             // Handled by the greeting.
             ClientMessage::Hello { .. } => return,
             ClientMessage::Action { id, action } => (id, self.act(translate::action(action))),
+            ClientMessage::Start {
+                id: request_id,
+                ref source,
+                discard,
+            } => match self.start(id, request_id, source, discard) {
+                Some(outcome) => (request_id, outcome),
+                // The reply is sent when generation ends.
+                None => return,
+            },
+            ClientMessage::Cancel { id } => {
+                let canceled = self.abandon();
+                (id, canceled.then_some(None).ok_or(Refusal::NotGenerating))
+            }
+            ClientMessage::Levels { id } => {
+                let levels = self.levels.iter().map(translate::level).collect();
+                (id, Ok(Some(Payload::Levels(levels))))
+            }
             ClientMessage::Snapshot { id } => (id, self.snapshot()),
             ClientMessage::Quit { id, discard: _ } => {
+                self.abandon();
                 self.quit = true;
                 (id, Ok(None))
             }
-            ClientMessage::Cancel { id } => (id, Err(Refusal::NotGenerating)),
-            ClientMessage::Start { id, .. }
-            | ClientMessage::Levels { id }
-            | ClientMessage::Scores { id, .. }
-            | ClientMessage::Recording { id, .. } => (id, Err(Refusal::Unsupported)),
+            ClientMessage::Scores { id, .. } | ClientMessage::Recording { id, .. } => {
+                (id, Err(Refusal::Unsupported))
+            }
         };
         let reply = match outcome {
             Ok(payload) => ServerMessage::Accepted {
@@ -440,12 +491,18 @@ impl Session {
     }
 
     fn act(&mut self, action: Action) -> Result<Option<Payload>, Refusal> {
+        if self.generating.is_some() {
+            return Err(Refusal::Busy);
+        }
         let events = self.apply(action)?;
         let events = events.into_iter().map(translate::event).collect();
         Ok(Some(Payload::Events(events)))
     }
 
     fn snapshot(&self) -> Result<Option<Payload>, Refusal> {
+        if self.generating.is_some() {
+            return Err(Refusal::BoardHidden);
+        }
         let current = self.current.as_ref().ok_or(Refusal::NoGame)?;
         // The only thing that stops a session's game from being saved is that
         // it is paused, which hides the board.
@@ -469,12 +526,17 @@ impl Session {
             warnings: self.warnings.clone(),
             ..Update::default()
         };
+        if self.generating.is_some() {
+            update.status = netwalk_protocol::Status::Generating;
+        }
         let Some(current) = &self.current else {
             return update;
         };
         let game = &current.game;
-        update.status = translate::status(game.status());
-        update.board = (game.status() != Status::Paused).then(|| translate::board(game));
+        if self.generating.is_none() {
+            update.status = translate::status(game.status());
+            update.board = (game.status() != Status::Paused).then(|| translate::board(game));
+        }
         update.moves = Some(game.moves());
         // A won game's time is final. Otherwise the clock may be past the
         // latest action.
@@ -488,7 +550,8 @@ impl Session {
         update.level.clone_from(&current.level);
         update.par = current.par;
         update.puzzle.clone_from(&current.puzzle);
-        update.result = (game.status() == Status::Won).then(|| {
+        let won = self.generating.is_none() && game.status() == Status::Won;
+        update.result = won.then(|| {
             let score = Score::calculate(game, current.par).filter(|_| !current.solved_on_load);
             GameResult {
                 score: score.map(|score| score.score),

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::outbox::REPLY_CAPACITY;
-use netwalk_protocol::{self as protocol, Event, Status as View};
+use netwalk_protocol::{self as protocol, Event, StartSource, Status as View};
 
 /// The PRD's example position, two turns from solved.
 const EXAMPLE: &str = "\
@@ -83,7 +83,8 @@ impl Peer {
 fn session_with(clock: Clock) -> Session {
     let start = Snapshot::parse(EXAMPLE).unwrap();
     let current = Current::from_snapshot(start.into_game().unwrap(), &start);
-    Session::new(Some(current), clock)
+    let (inbox, _) = mpsc::channel();
+    Session::new(Some(current), clock, Levels::default(), inbox)
 }
 
 /// A real clock, whose instants the tests choose.
@@ -377,7 +378,8 @@ fn a_snapshot_records_the_time_at_which_it_is_taken() {
 
 #[test]
 fn requests_without_a_game_are_refused() {
-    let mut session = Session::new(None, Clock::real(PlayTime::ZERO));
+    let (inbox, _) = mpsc::channel();
+    let mut session = Session::new(None, Clock::real(PlayTime::ZERO), Levels::default(), inbox);
     let peer = Peer::connect(&mut session, 1);
     peer.hello(&mut session);
 
@@ -578,10 +580,457 @@ fn an_idle_state_is_published_once_per_second() {
     assert_eq!(peer.take(), []);
 }
 
+/// A session with a client in control, fixed seeds, and the inbox that its
+/// workers report to.
+fn generator(game: bool) -> (Session, Peer, Receiver<Message>) {
+    let (inbox, reports) = mpsc::channel();
+    let start = Snapshot::parse(EXAMPLE).unwrap();
+    let current = game.then(|| Current::from_snapshot(start.into_game().unwrap(), &start));
+    let mut session = Session::new(
+        current,
+        Clock::real(PlayTime::ZERO),
+        Levels::default(),
+        inbox,
+    );
+    session.seed = || Ok(4);
+    let peer = Peer::connect(&mut session, 1);
+    peer.hello(&mut session);
+    peer.take();
+    (session, peer, reports)
+}
+
+fn start_game(id: u64, source: StartSource, discard: bool) -> ClientMessage {
+    ClientMessage::Start {
+        id,
+        source,
+        discard,
+    }
+}
+
+fn newbie(id: u64, discard: bool) -> ClientMessage {
+    start_game(id, StartSource::Level("newbie".to_string()), discard)
+}
+
+/// Hands the worker's report to the session.
+fn finish_generation(session: &mut Session, reports: &Receiver<Message>) {
+    let report = reports.recv_timeout(Duration::from_secs(30)).unwrap();
+    session.handle(report);
+}
+
+fn refused(id: u64, refusal: Refusal) -> ServerMessage {
+    ServerMessage::Refused { id, refusal }
+}
+
+fn newbie_code() -> String {
+    let rules = *netwalk_core::builtin_levels()[0].rules();
+    netwalk_core::PuzzleCode::new(rules, 4).to_string()
+}
+
+#[test]
+fn a_level_starts_a_game_when_generation_ends() {
+    let (mut session, peer, reports) = generator(false);
+
+    peer.say(&mut session, newbie(1, false));
+
+    // No reply yet: only the news that generation began.
+    let messages = peer.take();
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [ServerMessage::Update(update)]
+                if update.status == View::Generating && update.board.is_none()
+        ),
+        "{messages:?}"
+    );
+    finish_generation(&mut session, &reports);
+
+    let messages = peer.take();
+    let [
+        ServerMessage::Accepted {
+            id: 1,
+            update: named,
+            payload: None,
+        },
+        ServerMessage::Update(update),
+    ] = messages.as_slice()
+    else {
+        panic!("expected the reply and the new game, got {messages:?}");
+    };
+    assert_eq!(*named, update.number);
+    assert_eq!(update.status, View::Playing);
+    assert!(update.clock_running);
+    assert_eq!(update.puzzle, Some(newbie_code()));
+    assert_eq!(update.level.as_ref().unwrap().id, "newbie");
+    assert!(update.par.is_some());
+}
+
+#[test]
+fn a_puzzle_code_starts_the_same_game_under_the_matching_level() {
+    let (mut session, peer, reports) = generator(false);
+
+    peer.say(
+        &mut session,
+        start_game(1, StartSource::Puzzle(newbie_code()), false),
+    );
+    finish_generation(&mut session, &reports);
+
+    let view = session.view();
+    assert_eq!(view.puzzle, Some(newbie_code()));
+    assert_eq!(view.level.unwrap().id, "newbie");
+}
+
+#[test]
+fn a_snapshot_starts_at_once() {
+    let (mut session, peer, _reports) = generator(false);
+
+    let (reply, update) = peer.ask(
+        &mut session,
+        start_game(1, StartSource::Snapshot(EXAMPLE.to_string()), false),
+    );
+
+    let update = update.unwrap();
+    assert!(matches!(reply, ServerMessage::Accepted { id: 1, .. }));
+    assert_eq!(update.status, View::Playing);
+    assert_eq!(update.par, Some(2));
+    assert_eq!(update.level, None);
+}
+
+#[test]
+fn an_unusable_source_changes_nothing() {
+    let other = netwalk_core::PuzzleCode::new(*netwalk_core::builtin_levels()[0].rules(), 4)
+        .with_generator(netwalk_core::GENERATOR_VERSION + 1);
+    for source in [
+        StartSource::Level("nope".to_string()),
+        StartSource::Puzzle("nope".to_string()),
+        StartSource::Puzzle(other.to_string()),
+        StartSource::Snapshot("snapshot 9\n".to_string()),
+    ] {
+        let (mut session, peer, _reports) = generator(true);
+
+        let (reply, update) = peer.ask(&mut session, start_game(1, source, true));
+
+        assert!(
+            matches!(
+                reply,
+                ServerMessage::Refused {
+                    refusal: Refusal::Invalid { .. },
+                    ..
+                }
+            ),
+            "{reply:?}"
+        );
+        assert_eq!(update, None);
+        assert_eq!(status(&session), View::Playing);
+    }
+}
+
+#[test]
+fn an_unfinished_game_is_replaced_only_on_request() {
+    for source in [
+        StartSource::Level("newbie".to_string()),
+        StartSource::Snapshot(EXAMPLE.to_string()),
+    ] {
+        let (mut session, peer, _reports) = generator(true);
+
+        let (reply, _) = peer.ask(&mut session, start_game(1, source.clone(), false));
+
+        assert_eq!(reply, refused(1, Refusal::UnfinishedGame));
+        assert_eq!(status(&session), View::Playing);
+        peer.take();
+        let generates = matches!(source, StartSource::Level(_));
+        peer.say(&mut session, start_game(2, source, true));
+        let messages = peer.take();
+        if generates {
+            // The reply waits for the worker.
+            assert_eq!(status(&session), View::Generating);
+        } else {
+            assert!(
+                matches!(
+                    messages.first(),
+                    Some(ServerMessage::Accepted { id: 2, .. })
+                ),
+                "{messages:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_won_game_needs_no_discard() {
+    let (mut session, peer, _reports) = generator(true);
+    peer.ask(&mut session, rotate(1, 0, 0));
+    peer.ask(&mut session, rotate(2, 1, 0));
+
+    let (reply, _) = peer.ask(
+        &mut session,
+        start_game(3, StartSource::Snapshot(EXAMPLE.to_string()), false),
+    );
+
+    assert!(matches!(reply, ServerMessage::Accepted { id: 3, .. }));
+}
+
+#[test]
+fn while_generating_only_some_requests_are_served() {
+    let (mut session, peer, _reports) = generator(true);
+    peer.say(&mut session, newbie(1, true));
+    peer.take();
+    wait(&mut session, 5_000);
+    let view = session.view();
+    assert_eq!(view.status, View::Generating);
+    assert_eq!(view.board, None);
+    assert!(!view.clock_running);
+    assert_eq!(view.elapsed_ms, Some(0), "the old game's clock stopped");
+
+    for (request, refusal) in [
+        (newbie(2, true), Refusal::Busy),
+        (rotate(3, 0, 0), Refusal::Busy),
+        (act(4, protocol::Action::Resume), Refusal::Busy),
+        (ClientMessage::Snapshot { id: 5 }, Refusal::BoardHidden),
+    ] {
+        let (ClientMessage::Start { id, .. }
+        | ClientMessage::Action { id, .. }
+        | ClientMessage::Snapshot { id }) = request
+        else {
+            unreachable!()
+        };
+        let (reply, _) = peer.ask(&mut session, request);
+        assert_eq!(reply, refused(id, refusal));
+    }
+    let (reply, _) = peer.ask(&mut session, ClientMessage::Levels { id: 6 });
+    assert!(matches!(
+        reply,
+        ServerMessage::Accepted {
+            payload: Some(Payload::Levels(_)),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn canceling_keeps_the_old_game_paused_and_answers_both_requests() {
+    let (mut session, peer, reports) = generator(true);
+    peer.say(&mut session, newbie(1, true));
+    peer.take();
+
+    peer.say(&mut session, ClientMessage::Cancel { id: 2 });
+
+    let messages = peer.take();
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [
+                ServerMessage::Refused {
+                    id: 1,
+                    refusal: Refusal::Canceled
+                },
+                ServerMessage::Accepted { id: 2, .. },
+                ServerMessage::Update(update),
+            ] if update.status == View::Paused && update.par == Some(2)
+        ),
+        "{messages:?}"
+    );
+    // The worker's late report, puzzle or not, is ignored.
+    finish_generation(&mut session, &reports);
+    assert_eq!(peer.take(), []);
+    assert_eq!(status(&session), View::Paused);
+    assert_eq!(session.view().par, Some(2));
+}
+
+#[test]
+fn canceling_tells_the_worker_to_stop() {
+    let (mut session, peer, _reports) = generator(false);
+    peer.say(&mut session, newbie(1, false));
+    let cancel = Arc::clone(&session.generating.as_ref().unwrap().cancel);
+    assert!(!cancel.load(Ordering::Relaxed));
+
+    peer.say(&mut session, ClientMessage::Cancel { id: 2 });
+
+    assert!(cancel.load(Ordering::Relaxed));
+}
+
+#[test]
+fn a_canceled_jobs_report_does_not_answer_the_next_request() {
+    let (mut session, peer, _reports) = generator(false);
+    peer.say(&mut session, newbie(1, false));
+    peer.say(&mut session, ClientMessage::Cancel { id: 2 });
+    peer.say(&mut session, newbie(3, false));
+    peer.take();
+
+    session.handle(Message::Generated {
+        job: 1,
+        outcome: None,
+    });
+
+    assert_eq!(peer.take(), []);
+    assert_eq!(status(&session), View::Generating);
+}
+
+#[test]
+fn canceling_without_a_game_leaves_none() {
+    let (mut session, peer, _reports) = generator(false);
+    peer.say(&mut session, newbie(1, false));
+
+    peer.say(&mut session, ClientMessage::Cancel { id: 2 });
+
+    assert_eq!(status(&session), View::NoGame);
+    let (reply, _) = peer.ask(&mut session, ClientMessage::Cancel { id: 3 });
+    assert_eq!(reply, refused(3, Refusal::NotGenerating));
+}
+
+#[test]
+fn a_failed_generation_keeps_the_old_game_paused() {
+    let (mut session, peer, reports) = generator(true);
+    session.limits.attempts = 0;
+    peer.say(&mut session, newbie(1, true));
+    peer.take();
+
+    finish_generation(&mut session, &reports);
+
+    let messages = peer.take();
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [
+                ServerMessage::Refused {
+                    id: 1,
+                    refusal: Refusal::Failed { .. }
+                },
+                ServerMessage::Update(update),
+            ] if update.status == View::Paused && update.par == Some(2)
+        ),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn a_worker_that_stops_without_an_outcome_does_not_leave_the_session_generating() {
+    let (mut session, peer, _reports) = generator(false);
+    peer.say(&mut session, newbie(1, false));
+    peer.take();
+
+    session.handle(Message::Generated {
+        job: 1,
+        outcome: None,
+    });
+
+    assert!(matches!(
+        peer.take().first(),
+        Some(ServerMessage::Refused {
+            refusal: Refusal::Failed { .. },
+            ..
+        })
+    ));
+    assert_eq!(status(&session), View::NoGame);
+}
+
+#[test]
+fn a_game_made_after_the_client_left_starts_paused() {
+    let (mut session, first, reports) = generator(false);
+    first.say(&mut session, newbie(1, false));
+    session.handle(Message::Disconnect { id: first.id });
+    let second = Peer::connect(&mut session, 2);
+    second.hello(&mut session);
+    second.take();
+
+    finish_generation(&mut session, &reports);
+
+    assert_eq!(status(&session), View::Paused);
+    assert!(!session.view().clock_running);
+    // The newcomer asked for nothing, so it gets only the state.
+    assert!(matches!(
+        second.take().as_slice(),
+        [ServerMessage::Update(_)]
+    ));
+}
+
+#[test]
+fn quitting_during_generation_cancels_it() {
+    let (mut session, peer, _reports) = generator(true);
+    peer.say(&mut session, newbie(1, true));
+    peer.take();
+
+    peer.say(
+        &mut session,
+        ClientMessage::Quit {
+            id: 2,
+            discard: false,
+        },
+    );
+
+    assert!(matches!(
+        peer.take().as_slice(),
+        [
+            ServerMessage::Refused {
+                id: 1,
+                refusal: Refusal::Canceled
+            },
+            ServerMessage::Accepted { id: 2, .. },
+            ServerMessage::Update(_),
+        ]
+    ));
+    assert!(session.quit);
+}
+
+#[test]
+fn the_level_list_has_built_in_levels_then_custom_ones() {
+    let mut levels = Levels::default();
+    let custom = netwalk_core::parse_levels(
+        "[[level]]\nid = \"z\"\nname = \"Z\"\nwidth = 4\nheight = 4\n",
+        &[],
+    )
+    .unwrap();
+    levels.levels.extend(custom.levels);
+    levels
+        .warnings
+        .push("custom levels: one was skipped".to_string());
+    let (inbox, _) = mpsc::channel();
+    let mut session = Session::new(None, Clock::real(PlayTime::ZERO), levels, inbox);
+    let peer = Peer::connect(&mut session, 1);
+    peer.hello(&mut session);
+
+    let (reply, _) = peer.ask(&mut session, ClientMessage::Levels { id: 1 });
+
+    let ServerMessage::Accepted {
+        payload: Some(Payload::Levels(listed)),
+        ..
+    } = reply
+    else {
+        panic!("expected levels, got {reply:?}");
+    };
+    let ids: Vec<&str> = listed.iter().map(|level| level.id.as_str()).collect();
+    assert_eq!(ids, ["newbie", "normal", "nerd", "z"]);
+    assert_eq!(session.view().warnings, ["custom levels: one was skipped"]);
+}
+
+/// The worker and the session thread together.
+#[test]
+fn a_running_session_generates_a_game() {
+    let handle = start(Levels::default()).unwrap();
+    let (sender, receiver) = handle.connect();
+    sender
+        .send(ClientMessage::Hello {
+            protocol: PROTOCOL_VERSION,
+            role: Role::Interactive,
+        })
+        .unwrap();
+    sender.send(newbie(1, false)).unwrap();
+
+    let mut replied = false;
+    loop {
+        match receiver.receive().unwrap() {
+            ServerMessage::Accepted { id: 1, .. } => replied = true,
+            ServerMessage::Update(update) if update.board.is_some() => break,
+            _ => {}
+        }
+    }
+    assert!(replied);
+    assert_eq!(handle.shutdown(), Ok(()));
+}
+
 /// The same path an embedded frontend takes, through the thread.
 #[test]
 fn a_client_of_a_running_session_is_served_and_then_closed() {
-    let handle = start().unwrap();
+    let handle = start(Levels::default()).unwrap();
     let (sender, receiver) = handle.connect();
     sender
         .send(ClientMessage::Hello {

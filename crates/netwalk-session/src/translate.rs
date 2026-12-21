@@ -1,7 +1,9 @@
 //! Turns core values into protocol values and back, so that neither side
 //! depends on the other.
 
-use netwalk_core::{Action, Annotation, Event, Game, Piece, Pos, Refusal, Status, Turn};
+use netwalk_core::{
+    Action, Annotation, Event, Game, Level, Piece, Pos, Refusal, ServerPlacement, Status, Turn,
+};
 use netwalk_protocol as protocol;
 
 pub(crate) fn action(action: protocol::Action) -> Action {
@@ -129,5 +131,29 @@ pub(crate) fn board(game: &Game) -> protocol::BoardView {
             Annotation::Tentative => '?',
             Annotation::Locked => 'L',
         }),
+    }
+}
+
+pub(crate) fn level(level: &Level) -> protocol::LevelInfo {
+    let rules = level.rules();
+    // Board sizes are limited to far less than a byte holds.
+    let size = |cells: usize| u8::try_from(cells).unwrap_or(u8::MAX);
+    protocol::LevelInfo {
+        id: level.id().to_string(),
+        name: level.name().to_string(),
+        description: level.description().to_string(),
+        rules: protocol::Rules {
+            width: size(rules.width()),
+            height: size(rules.height()),
+            wrap: rules.wraps(),
+            four_way_tiles: rules.four_way_tiles(),
+            four_way_server: rules.four_way_server(),
+            server: match rules.server() {
+                ServerPlacement::Centered => protocol::ServerPlacement::Centered,
+                ServerPlacement::Random => protocol::ServerPlacement::Random,
+            },
+            unique: rules.unique(),
+            empty_cells: rules.empty_cells(),
+        },
     }
 }

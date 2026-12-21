@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-20T19:25:56Z'
-updated_date: '2026-12-21T17:11:29Z'
+updated_date: '2026-12-21T17:25:20Z'
 labels:
   - effort
 dependencies:
@@ -69,7 +69,7 @@ The work stays one branch, one PR, and one commit per subtask. Only implementati
 
 ### Progress
 
-- [ ] Part A
+- [x] Part A (2026-12-21): committed on jb/playable-version, reviewed, not pushed. .05 stays open for AC #1 (macOS, in CI) and AC #3 (wired in .14).
 - [ ] Part B
 - [ ] Part C
 - [ ] Part D

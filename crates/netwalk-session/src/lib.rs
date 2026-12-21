@@ -6,6 +6,7 @@
 
 mod client;
 mod clock;
+mod generation;
 mod outbox;
 mod runner;
 mod script;

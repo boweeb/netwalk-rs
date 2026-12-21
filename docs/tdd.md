@@ -243,6 +243,8 @@ No protocol message carries a time from a client, so a remote client cannot infl
 
 ### Starting a Game
 
+The source is checked before anything changes, so an unknown level, a bad code, or a bad snapshot is refused and the current game plays on. A snapshot needs no generation: it replaces the game at once, and the steps below about the worker do not apply.
+
 1. A request to start a game while another is unfinished is refused, unless the request explicitly says to discard it. Every frontend must therefore confirm with the player. An interactive or host session that holds the suspended slot restores its game, paused, as soon as it starts, so the same rule protects a suspended game. A session without the slot ignores it.
 2. The current game is paused, and generation runs on the worker. Until it finishes, updates show the status as generating, and start requests and game actions are refused as busy. Canceling and quitting are still accepted.
 3. On success, the new game replaces the old one. If the client has left in the meantime, the new game starts paused. On failure or cancellation, the old game remains, paused.
