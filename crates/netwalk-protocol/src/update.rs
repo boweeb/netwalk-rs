@@ -82,6 +82,9 @@ pub struct Update {
     pub elapsed_ms: Option<u64>,
     /// Whether time is passing, so that a display may advance its own clock.
     pub clock_running: bool,
+    /// Whether games are being recorded, so that a client knows what to ask
+    /// for to change it.
+    pub recording: bool,
     /// The level, when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<LevelRef>,

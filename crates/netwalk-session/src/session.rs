@@ -8,6 +8,7 @@
 use crate::client::{ClientReceiver, ClientSender, ConnectionId};
 use crate::clock::Clock;
 use crate::outbox::Outbox;
+use crate::recording::Recording;
 use crate::runner::{Failure, FailureKind};
 use crate::scores;
 use crate::settings::{Levels, Settings};
@@ -185,6 +186,14 @@ struct Session {
     unwritten_warning: Option<String>,
     /// The name high scores are recorded under.
     player: String,
+    /// Where recordings go. Playback and test sessions have nowhere.
+    recordings: Option<PathBuf>,
+    /// Whether games are to be recorded.
+    record: bool,
+    /// The file of the game being played, while it is recorded.
+    recording: Option<Recording>,
+    /// Why recording stopped, if it did.
+    recording_warning: Option<String>,
     /// Why the game could not be saved when the session was told to stop.
     unsaved: Option<String>,
     /// The limits that define the generator, except in tests.
@@ -381,6 +390,7 @@ impl Session {
             locations,
         } = config;
         let scores = locations.as_ref().map(Locations::scores_file);
+        let recordings = locations.as_ref().map(Locations::recordings_dir);
         let opened = match locations {
             Some(locations) => Slot::open(locations.suspended_file(), &levels.levels),
             None => Opened {
@@ -408,6 +418,10 @@ impl Session {
             scores_warning: None,
             unwritten_warning: None,
             player: settings.player,
+            record: settings.record && recordings.is_some(),
+            recordings,
+            recording: None,
+            recording_warning: None,
             limits: Limits::CURRENT,
             seed: start::random_seed,
             generating: None,
@@ -419,6 +433,8 @@ impl Session {
             session.clock.reset(current.game.elapsed());
         }
         session.sync_clock();
+        // A failure is left as a warning, which the player sees on connecting.
+        let _ = session.begin_recording();
         if let Some(path) = &session.scores {
             let checked = scores::check(path);
             session.note_scores(checked);
@@ -426,8 +442,60 @@ impl Session {
         session
     }
 
-    /// Keeps the warning about the high scores up to date with the latest
-    /// attempt to use them.
+    /// Starts a file for the current game, when games are to be recorded.
+    fn begin_recording(&mut self) -> Result<(), String> {
+        self.recording = None;
+        let (true, Some(directory), Some(current)) = (self.record, &self.recordings, &self.current)
+        else {
+            return Ok(());
+        };
+        match Recording::begin(directory, current, SystemTime::now()) {
+            Ok(recording) => {
+                self.recording = Some(recording);
+                Ok(())
+            }
+            Err(error) => Err(self.stop_recording(&error)),
+        }
+    }
+
+    /// Writes what the latest action added to the game.
+    fn record_actions(&mut self) {
+        let (Some(recording), Some(current)) = (&mut self.recording, &self.current) else {
+            return;
+        };
+        if let Err(error) = recording.append(current.game.log()) {
+            self.stop_recording(&error);
+        }
+    }
+
+    /// Gives up on recording after a failure, and says so. The game goes on.
+    fn stop_recording(&mut self, error: &io::Error) -> String {
+        self.record = false;
+        self.recording = None;
+        let warning = format!("recording stopped: {error}");
+        self.recording_warning = Some(warning.clone());
+        warning
+    }
+
+    fn set_recording(&mut self, on: bool) -> Result<Option<Payload>, Refusal> {
+        if self.recordings.is_none() {
+            return Err(Refusal::Unsupported);
+        }
+        if on == self.record {
+            return Ok(None);
+        }
+        self.record = on;
+        self.recording_warning = None;
+        let begun = self.begin_recording();
+        self.publish();
+        match begun {
+            Ok(()) => Ok(None),
+            Err(message) => Err(Refusal::Failed { message }),
+        }
+    }
+
+    /// Keeps the warning about an unreadable file up to date with the latest
+    /// attempt to read it.
     fn note_scores<T>(&mut self, result: Result<T, String>) -> Option<T> {
         match result {
             Ok(value) => {
@@ -698,7 +766,7 @@ impl Session {
             ClientMessage::Snapshot { id } => (id, self.snapshot()),
             ClientMessage::Quit { id, discard } => (id, self.leave(discard)),
             ClientMessage::Scores { id, ref level } => (id, self.high_scores(level)),
-            ClientMessage::Recording { id, .. } => (id, Err(Refusal::Unsupported)),
+            ClientMessage::Recording { id, on } => (id, self.set_recording(on)),
         };
         let reply = match outcome {
             Ok(payload) => ServerMessage::Accepted {
@@ -735,6 +803,10 @@ impl Session {
             .apply(action, self.clock.now(self.now))
             .map_err(translate::refusal)?;
         self.sync_clock();
+        if !events.is_empty() {
+            // Before anything else, because the write is what keeps the action.
+            self.record_actions();
+        }
         if events.contains(&Event::Won) {
             self.clear_slot();
             // Before publishing, so that the result carries the rank.
@@ -785,8 +857,10 @@ impl Session {
                 .chain(&self.slot_warning)
                 .chain(&self.unwritten_warning)
                 .chain(&self.scores_warning)
+                .chain(&self.recording_warning)
                 .cloned()
                 .collect(),
+            recording: self.record,
             ..Update::default()
         };
         if self.generating.is_some() {

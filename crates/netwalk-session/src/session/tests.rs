@@ -5,6 +5,7 @@ use super::*;
 use crate::outbox::REPLY_CAPACITY;
 use netwalk_protocol::{self as protocol, Event, StartSource, Status as View};
 
+mod recording;
 mod scores;
 mod suspend;
 

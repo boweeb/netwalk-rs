@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-20T19:25:56Z'
-updated_date: '2026-12-21T17:25:20Z'
+updated_date: '2026-12-21T18:25:45Z'
 labels:
   - effort
 dependencies:
@@ -70,7 +70,13 @@ The work stays one branch, one PR, and one commit per subtask. Only implementati
 ### Progress
 
 - [x] Part A (2026-12-21): committed on jb/playable-version, reviewed, not pushed. .05 stays open for AC #1 (macOS, in CI) and AC #3 (wired in .14).
-- [ ] Part B
+- [x] Part B (2026-12-21): committed on jb/playable-version-b, reviewed, not pushed. Details below.
 - [ ] Part C
 - [ ] Part D
+
+### Part B (2026-12-21)
+
+Subtasks .06, .07, and .08 are done and committed on jb/playable-version-b, stacked on jb/playable-version, not pushed. A separate commit fixes a race in a part A session test. No subtask owned signal handling, so it went into .06; .14 must call SessionHandle::shut_down_on_signals() and handle ShutdownError. Decisions 0018 to 0020 are proposed. Interfaces for parts C and D are in the notes of .06, .07, and .08.
+
+Review of part B: the swallowed signal and the cleared write warning are fixed. Left open: the score lock has no time limit, so a stopped process holding it stalls a session; save does not enforce the 64 MiB read limit; SIGHUP is watched even when it was ignored at launch (decision-0018).
 <!-- SECTION:NOTES:END -->

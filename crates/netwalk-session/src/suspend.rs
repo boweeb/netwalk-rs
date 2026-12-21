@@ -4,6 +4,7 @@
 //! the log through the core and rebuilds the undo history. There is no second
 //! save format.
 
+use crate::recording;
 use crate::script::{MAX_FILE_BYTES, display_path};
 use crate::session::Current;
 use crate::storage::{FileLock, ReadError, read_limited, replace_file};
@@ -95,8 +96,12 @@ impl Slot {
             Slot::Absent => Ok(()),
             Slot::Unavailable(why) => Err(why.clone()),
             Slot::Held { path, .. } => {
-                replace_file(path, replay(game, elapsed)?.to_string().as_bytes())
-                    .map_err(|error| format!("cannot save the game: {error}"))
+                let failed = |why: &dyn std::fmt::Display| format!("cannot save the game: {why}");
+                // Time passes after the last action, so the save says how much.
+                let replay = recording::replay(game)
+                    .map_err(|error| failed(&error))?
+                    .with_elapsed(elapsed);
+                replace_file(path, replay.to_string().as_bytes()).map_err(|error| failed(&error))
             }
         }
     }
@@ -112,18 +117,6 @@ impl Slot {
             }
             _ => Ok(()),
         }
-    }
-}
-
-fn replay(current: &Current, elapsed: PlayTime) -> Result<Replay, String> {
-    let replay = Replay::recording(current.start.clone(), current.game.log())
-        .with_origin(current.origin)
-        .with_elapsed(elapsed);
-    match &current.level {
-        Some(level) => replay
-            .with_level(&level.id)
-            .map_err(|error| format!("cannot save the game: {error}")),
-        None => Ok(replay),
     }
 }
 

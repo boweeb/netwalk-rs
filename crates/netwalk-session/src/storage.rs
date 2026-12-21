@@ -162,6 +162,14 @@ pub(crate) fn utc_date(time: SystemTime) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// The time of day in UTC, as `HHMMSS`, for naming files.
+pub(crate) fn utc_time_of_day(time: SystemTime) -> String {
+    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let seconds = since.as_secs() % SECONDS_PER_DAY;
+    let (hours, minutes) = (seconds / 3600, seconds / 60 % 60);
+    format!("{hours:02}{minutes:02}{:02}", seconds % 60)
+}
+
 /// An exclusive hold on a data file, released when dropped.
 ///
 /// The lock is on a separate file that is never renamed or deleted. Locking
@@ -252,6 +260,8 @@ mod tests {
             let time = UNIX_EPOCH + std::time::Duration::from_secs(seconds);
             assert_eq!(utc_date(time), date);
         }
+        let time = UNIX_EPOCH + std::time::Duration::from_secs(951_868_799);
+        assert_eq!(utc_time_of_day(time), "235959");
     }
 
     #[test]

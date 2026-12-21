@@ -849,6 +849,14 @@ impl Parser {
     }
 }
 
+/// An accepted action as one line of a replay, without the newline. A
+/// recording appends these as they happen.
+impl fmt::Display for Logged {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.at, ActionText(self.action))
+    }
+}
+
 /// The words that write an action, after its time.
 struct ActionText(Action);
 

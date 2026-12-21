@@ -144,6 +144,8 @@ impl Session {
         self.current = Some(current);
         self.clear_slot();
         self.sync_clock();
+        // A failure is left as a warning, and the new game still starts.
+        let _ = self.begin_recording();
         self.publish();
     }
 

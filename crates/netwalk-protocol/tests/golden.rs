@@ -335,7 +335,7 @@ fn updates_keep_their_form() {
             number: 1,
             ..Update::default()
         })),
-        r#"{"type":"update","number":1,"status":"no_game","clock_running":false,"warnings":[]}"#,
+        r#"{"type":"update","number":1,"status":"no_game","clock_running":false,"recording":false,"warnings":[]}"#,
     );
     golden(
         &ServerMessage::Update(Box::new(Update {
@@ -351,6 +351,7 @@ fn updates_keep_their_form() {
             moves: Some(2),
             elapsed_ms: Some(3000),
             clock_running: false,
+            recording: true,
             level: Some(LevelRef {
                 id: "newbie".into(),
                 name: "Newbie".into(),
@@ -368,7 +369,7 @@ fn updates_keep_their_form() {
         concat!(
             r#"{"type":"update","number":42,"status":"won","board":{"wrap":false,"#,
             r###""server":{"x":1,"y":1},"pieces":["╶┐╷"],"live":["##."],"marks":[".?L"]},"###,
-            r#""moves":2,"elapsed_ms":3000,"clock_running":false,"#,
+            r#""moves":2,"elapsed_ms":3000,"clock_running":false,"recording":true,"#,
             r#""level":{"id":"newbie","name":"Newbie"},"par":2,"puzzle":"0410","#,
             r#""result":{"score":1500,"efficiency_thousandths":1000,"speed_thousandths":1500,"#,
             r#""rank":1},"warnings":["a level was skipped"]}"#,

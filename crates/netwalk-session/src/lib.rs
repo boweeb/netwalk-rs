@@ -8,6 +8,7 @@ mod client;
 mod clock;
 mod generation;
 mod outbox;
+mod recording;
 mod runner;
 mod scores;
 mod script;
