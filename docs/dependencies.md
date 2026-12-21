@@ -54,13 +54,15 @@ The script's checks repeat the commands in [`ci.yml`](../.github/workflows/ci.ym
 
 ## Holding a crate back
 
-When a new release breaks the build and porting can wait, restore the old requirement and end its line in `Cargo.toml` with a reason:
+When a new release breaks the build and porting can wait, set its requirement in `Cargo.toml` to the last good version with `=`, and end the line with a reason:
 
 ```toml
-crc = "3.4.0" # hold: 4.0 drops the algorithm that puzzle codes use
+crc = "=3.4.0" # hold: 4.0 drops the algorithm that puzzle codes use
 ```
 
-Then run `cargo update` and the script again. Both modes print each held crate and leave its requirement alone. Remove the comment to release it.
+The `=` is what stops `cargo update` from taking a newer release that a caret requirement would allow. The comment is what stops the script from rewriting the requirement.
+
+Then run the script again. Both modes print each held crate. To release it, remove the comment and the `=`.
 
 A transitive crate held back by its parent needs nothing. `cargo update --dry-run --verbose` lists any that have a newer release.
 

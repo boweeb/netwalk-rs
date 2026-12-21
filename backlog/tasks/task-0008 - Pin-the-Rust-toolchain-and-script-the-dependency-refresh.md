@@ -1,11 +1,11 @@
 ---
 id: TASK-0008
 title: Pin the Rust toolchain and script the dependency refresh
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-21T16:17:37Z'
-updated_date: '2026-12-21T16:21:15Z'
+updated_date: '2026-12-21T16:30:21Z'
 labels:
   - ci
   - docs
@@ -21,7 +21,7 @@ A local Clippy older than CI let a lint failure reach a pull request. Local and 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Local and CI builds use the exact toolchain named in rust-toolchain.toml
+- [x] #1 Local and CI builds use the exact toolchain named in rust-toolchain.toml
 - [x] #2 Direct dependencies, the lockfile, and CI actions are at their latest releases, with actions pinned by commit SHA
 - [x] #3 A script refreshes every pin, is idempotent, and can report staleness without writing
 - [x] #4 A runbook covers machine setup, the refresh, and failure handling
@@ -51,4 +51,12 @@ A local Clippy older than CI let a lint failure reach a pull request. Local and 
 Verified locally: scripts/refresh-deps.py passes format, Clippy, tests, and the no-std build; a rerun changes nothing; --check exits 0. Self-test passed with 200 puzzles per level; golden puzzles unchanged.
 Review findings fixed: hold marker, fail-closed tool match, exit 2 on errors, quoted uses, partial-write wording.
 No follow-ups filed. AC 1 stays open until CI runs on this change.
+
+CI passed on PR 7; both runners used 1.100.1 from rust-toolchain.toml.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Pinned Rust 1.100.1 and actions/checkout, updated proptest and the lockfile, and added scripts/refresh-deps.py with docs/dependencies.md. rust-version follows the pin, which needed four Clippy fixes in netwalk-core. Verified locally and in CI. Pins age until someone runs the script.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -231,6 +231,6 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, KeyError, ValueError) as error:
+    except (OSError, AttributeError, KeyError, TypeError, ValueError) as error:
         # Network, file, and unexpected response errors. Exit 1 means only "stale".
         fail(f"{type(error).__name__}: {error}")
