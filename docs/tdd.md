@@ -524,7 +524,7 @@ Results go to standard output. Logs and diagnostics go to standard error, except
 | WebSocket, when added | `tungstenite` |
 | Property-based tests | `proptest` |
 
-Channels, threads, file locks, and Unix sockets come from the standard library. `Cargo.lock` is committed.
+Channels, threads, file locks, and Unix sockets come from the standard library. `Cargo.lock` is committed. The toolchain and CI actions are pinned too; see [`dependencies.md`](dependencies.md).
 
 ## Error Handling
 

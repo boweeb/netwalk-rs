@@ -1,8 +1,10 @@
 ---
+superseded_by: decision-15
+updated_date: '2026-12-21T16:19:19Z'
 id: decision-0001
 title: Continuous integration runs on GitHub Actions with a floating stable toolchain
 date: '2026-12-20T20:26:08Z'
-status: accepted
+status: superseded
 ---
 ## Context
 

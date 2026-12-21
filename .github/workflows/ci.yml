@@ -26,11 +26,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Reads the version, components, and targets from rust-toolchain.toml.
       - name: Install Rust
-        run: |
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt
-          rustup default stable
+        run: rustup toolchain install
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
@@ -43,11 +42,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      # This target ships no `std`, so anything that pulls it in fails to build.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust
-        run: |
-          rustup toolchain install stable --profile minimal --target thumbv7m-none-eabi
-          rustup default stable
+        run: rustup toolchain install
+      # This target ships no `std`, so anything that pulls it in fails to build.
       - name: Build netwalk-core
         run: cargo build --package netwalk-core --target thumbv7m-none-eabi --locked
