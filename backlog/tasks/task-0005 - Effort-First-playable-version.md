@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-20T19:25:56Z'
-updated_date: '2026-12-21T18:25:45Z'
+updated_date: '2026-12-21T18:54:16Z'
 labels:
   - effort
 dependencies:
@@ -41,9 +41,16 @@ Build step 4. The game becomes playable in a terminal, with progress and scores 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-## Session plan (agreed 2026-12-21)
+## Session plan (agreed 2026-12-21, branching changed the same day)
 
-The work stays one branch, one PR, and one commit per subtask. Only implementation and review are split across sessions.
+One commit per subtask. Each part after A has its own branch and GitButler worktree, stacked on the part before, and the effort ships as stacked PRs instead of one. This replaces the original plan of one branch and one PR.
+
+| Part | Branch | Stacked on |
+|---|---|---|
+| A | jb/playable-version | main |
+| B | jb/playable-version-b | jb/playable-version |
+| C | jb/playable-version-c | jb/playable-version-b |
+| D | jb/playable-version-d (to be created) | jb/playable-version-c |
 
 | Part | Subtasks, in order | Ends with |
 |---|---|---|
@@ -62,8 +69,9 @@ The work stays one branch, one PR, and one commit per subtask. Only implementati
 
 ### Whole effort
 
-- Before the PR, review the whole branch once more, mainly where the parts meet.
-- Hold the push until the end, so a fix found in a later part can be amended into the commit that owns it.
+- Before the PRs, review the whole stack once more, mainly where the parts meet.
+- Hold the push until the end, so a fix found in a later part can be amended into the commit that owns it, on whichever branch holds it.
+- After part D, create the PRs with `but pr`, not `gh`, so that each gets the right base.
 - CI runs only on PRs and pushes to `main`, so the macOS file locations from .05 go unchecked until then. A draft PR after part A would check them earlier, but later fixes to pushed commits would then rewrite shared history (ask first).
 - `netwalk` cannot be launched normally until .14. In part C, use a throwaway launcher to check the board and terminal restoration in Ghostty, and leave it out of the commits.
 
@@ -71,7 +79,7 @@ The work stays one branch, one PR, and one commit per subtask. Only implementati
 
 - [x] Part A (2026-12-21): committed on jb/playable-version, reviewed, not pushed. .05 stays open for AC #1 (macOS, in CI) and AC #3 (wired in .14).
 - [x] Part B (2026-12-21): committed on jb/playable-version-b, reviewed, not pushed. Details below.
-- [ ] Part C
+- [x] Part C (2026-12-21): committed on jb/playable-version-c, reviewed, not pushed. Details below.
 - [ ] Part D
 
 ### Part B (2026-12-21)
@@ -79,4 +87,10 @@ The work stays one branch, one PR, and one commit per subtask. Only implementati
 Subtasks .06, .07, and .08 are done and committed on jb/playable-version-b, stacked on jb/playable-version, not pushed. A separate commit fixes a race in a part A session test. No subtask owned signal handling, so it went into .06; .14 must call SessionHandle::shut_down_on_signals() and handle ShutdownError. Decisions 0018 to 0020 are proposed. Interfaces for parts C and D are in the notes of .06, .07, and .08.
 
 Review of part B: the swallowed signal and the cleared write warning are fixed. Left open: the score lock has no time limit, so a stopped process holding it stalls a session; save does not enforce the 64 MiB read limit; SIGHUP is watched even when it was ignored at launch (decision-0018).
+
+### Part C (2026-12-21)
+
+Subtasks .09, .10, and .11 are done. netwalk-tui draws the board and handles every board control against the protocol alone; netwalk-session gained save_snapshot. Decisions 0021 and 0022 are proposed. Interfaces for part D are in the notes of .09, .10, and .11.
+
+Review of part C: fixed a hang at full CPU when the terminal closed, updates undoing a wheel scroll, a panic report being overwritten, a second q hiding the quit answer, and Alt-C quitting. Left open: status lines are cut off instead of wrapped on narrow terminals; on a very short terminal the footer buttons crowd out the board; if the terminal hangs up without a SIGHUP while nothing is being drawn, the frontend does not notice.
 <!-- SECTION:NOTES:END -->
