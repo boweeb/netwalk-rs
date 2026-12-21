@@ -254,6 +254,8 @@ The session grants control to one client at a time, as the PRD requires. An embe
 
 Replies go through a bounded queue. State updates use a single slot that always holds the latest one, as they do for observers, so a briefly stalled client misses intermediate updates instead of falling behind. Both live in one small type, the `Outbox`: a mutex and condition variable around the queued replies and the latest update. Every client has one, whether embedded, remote, or observing. It exists because the standard library cannot wait on two channels at once. If the reply queue fills, the client is treated as lost: the session disconnects it and pauses the game. A stalled client can never block the session.
 
+The reply queue holds 64 messages, and a waiting reply is delivered before a waiting update. A second greeting, or a request before the greeting, ends the connection. An embedded client also disconnects by dropping either end.
+
 An embedded frontend that loses control this way opens a new connection and asks for it again once it recovers.
 
 ### Observers
