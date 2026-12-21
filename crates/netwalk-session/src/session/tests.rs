@@ -1022,15 +1022,16 @@ fn a_running_session_generates_a_game() {
         .unwrap();
     sender.send(newbie(1, false)).unwrap();
 
-    let mut replied = false;
-    loop {
+    // Either can arrive first, because the board is published before the
+    // reply that names it is queued.
+    let (mut replied, mut shown) = (false, false);
+    while !(replied && shown) {
         match receiver.receive().unwrap() {
             ServerMessage::Accepted { id: 1, .. } => replied = true,
-            ServerMessage::Update(update) if update.board.is_some() => break,
+            ServerMessage::Update(update) => shown |= update.board.is_some(),
             _ => {}
         }
     }
-    assert!(replied);
     assert_eq!(handle.shutdown(), Ok(()));
 }
 
