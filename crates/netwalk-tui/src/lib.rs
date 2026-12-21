@@ -9,9 +9,12 @@
 //! threads wait, and the session goes on replacing old updates with new ones.
 
 mod app;
+mod board;
+mod controls;
 mod inbox;
 mod logging;
 mod terminal;
+mod theme;
 mod view;
 
 use app::App;
@@ -22,6 +25,7 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Instant;
 use terminal::Screen;
+use theme::{Depth, Theme};
 
 /// One connection to a session, as the host provides it.
 pub struct Connection {
@@ -113,7 +117,8 @@ pub fn run(options: Options) -> Result<Exit, Error> {
         mut connect,
         log_dir,
     } = options;
-    let mut app = App::default();
+    let colorterm = std::env::var("COLORTERM").ok();
+    let mut app = App::new(Theme::new(Depth::detect(colorterm.as_deref())));
     if let Some(directory) = log_dir
         && let Err(error) = logging::to_file(&directory)
     {
@@ -137,6 +142,8 @@ fn play(
 ) -> Result<Exit, Error> {
     let inbox = Inbox::new()?;
     let mut connection = open(&inbox, connect)?;
+    let size = screen.terminal.size()?;
+    app.resize(size.width, size.height);
     let mut changed = true;
     loop {
         if changed {

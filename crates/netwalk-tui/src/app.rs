@@ -4,10 +4,16 @@
 //! messages and look at what comes back.
 
 use crate::Exit;
+use crate::board::{self, At, Size, Viewport};
+use crate::controls::{self, Command, Direction};
+use crate::theme::Theme;
+use crate::view;
 use netwalk_protocol::{
-    ClientMessage, PROTOCOL_VERSION, Rejection, Role, ServerMessage, Status, Update,
+    BoardView, Cell, ClientMessage, PROTOCOL_VERSION, Rejection, Role, ServerMessage, Status,
+    Update,
 };
-use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{Event, KeyEventKind};
+use ratatui::layout::Rect;
 use std::time::{Duration, Instant};
 
 /// Something the loop must do.
@@ -45,6 +51,30 @@ impl Effect {
     }
 }
 
+/// What tells one game's board from another's. It outlasts a pause, which
+/// hides the board.
+type Identity = ((u8, u8), bool, Cell, Option<String>, Option<String>);
+
+fn identity(update: &Update, board: &BoardView) -> Identity {
+    (
+        board::dimensions(board),
+        board.wrap,
+        board.server,
+        update.puzzle.clone(),
+        update.level.as_ref().map(|level| level.id.clone()),
+    )
+}
+
+/// Where the player is looking.
+#[derive(Debug, Default)]
+pub(crate) struct Cursor {
+    pub(crate) selected: At,
+    /// The first cell shown of a board that does not fit.
+    pub(crate) offset: At,
+    /// The size the player chose, if they have.
+    pub(crate) size: Option<Size>,
+}
+
 /// The frontend's state.
 #[derive(Debug, Default)]
 pub(crate) struct App {
@@ -60,6 +90,11 @@ pub(crate) struct App {
     requests: u64,
     /// The identifier of the quit request still unanswered.
     quitting: Option<u64>,
+    pub(crate) theme: Theme,
+    /// The whole terminal.
+    area: Rect,
+    pub(crate) cursor: Cursor,
+    board: Option<Identity>,
 }
 
 impl App {
@@ -69,6 +104,86 @@ impl App {
             protocol: PROTOCOL_VERSION,
             role: Role::Interactive,
         }
+    }
+
+    pub(crate) fn new(theme: Theme) -> App {
+        App {
+            theme,
+            ..App::default()
+        }
+    }
+
+    /// Notes the size of the terminal, and keeps the selection in view.
+    pub(crate) fn resize(&mut self, width: u16, height: u16) {
+        self.area = Rect::new(0, 0, width, height);
+        self.follow();
+    }
+
+    /// The window onto the board, when there is a board to show.
+    pub(crate) fn viewport(&self, area: Rect) -> Option<Viewport> {
+        let board = self.update()?.board.as_ref()?;
+        let space = view::panels(area).board;
+        Some(Viewport::new(
+            board,
+            space,
+            self.cursor.size,
+            self.cursor.offset,
+        ))
+    }
+
+    /// Scrolls as little as brings the selection into view.
+    fn follow(&mut self) {
+        if let Some(viewport) = self.viewport(self.area) {
+            self.cursor.offset = viewport.revealing(self.cursor.selected);
+        }
+    }
+
+    fn run(&mut self, command: Command) -> Effect {
+        match command {
+            Command::Select(direction) => self.step(direction),
+            Command::SwitchSize => self.switch_size(),
+            Command::Quit => self.quit(),
+        }
+    }
+
+    /// Moves the selection one cell. A wrapping board has no edge to stop at.
+    fn step(&mut self, direction: Direction) -> Effect {
+        let Some(board) = self.update().and_then(|update| update.board.as_ref()) else {
+            return Effect::NONE;
+        };
+        let (width, height) = board::dimensions(board);
+        let wrap = board.wrap;
+        let along = |at: u8, forward: bool, length: u8| {
+            let last = length.saturating_sub(1);
+            match (forward, at) {
+                (true, at) if at < last => at + 1,
+                (true, _) if wrap => 0,
+                (false, 0) if wrap => last,
+                (false, at) => at.saturating_sub(1),
+                (true, at) => at,
+            }
+        };
+        let (x, y) = self.cursor.selected;
+        self.cursor.selected = match direction {
+            Direction::Up => (x, along(y, false, height)),
+            Direction::Down => (x, along(y, true, height)),
+            Direction::Left => (along(x, false, width), y),
+            Direction::Right => (along(x, true, width), y),
+        };
+        self.follow();
+        Effect::REDRAW
+    }
+
+    fn switch_size(&mut self) -> Effect {
+        let Some(viewport) = self.viewport(self.area) else {
+            return Effect::NONE;
+        };
+        self.cursor.size = Some(match viewport.size {
+            Size::Full => Size::Compact,
+            Size::Compact => Size::Full,
+        });
+        self.follow();
+        Effect::REDRAW
     }
 
     pub(crate) fn update(&self) -> Option<&Update> {
@@ -131,19 +246,15 @@ impl App {
 
     pub(crate) fn input(&mut self, event: &Event) -> Effect {
         match event {
-            Event::Key(key) if key.kind != KeyEventKind::Release => self.key(*key),
-            Event::Resize(..) => Effect::REDRAW,
+            Event::Key(key) if key.kind != KeyEventKind::Release => {
+                controls::command(*key).map_or(Effect::NONE, |command| self.run(command))
+            }
+            Event::Resize(width, height) => {
+                self.resize(*width, *height);
+                Effect::REDRAW
+            }
             _ => Effect::NONE,
         }
-    }
-
-    fn key(&mut self, key: KeyEvent) -> Effect {
-        // Raw mode turns Ctrl-C into a key, so it has to be honored here.
-        let interrupt = key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL;
-        if interrupt || key.code == KeyCode::Char('q') {
-            return self.quit();
-        }
-        Effect::NONE
     }
 
     fn quit(&mut self) -> Effect {
@@ -189,7 +300,24 @@ impl App {
             };
             *old == unchanged
         });
+        let started = update.board.as_ref().and_then(|board| {
+            let identity = identity(&update, board);
+            (self.board.as_ref() != Some(&identity)).then_some((identity, board.server))
+        });
+        // Only a board that was not there before is scrolled to the
+        // selection, so that an update leaves a wheel scroll alone.
+        let appeared =
+            update.board.is_some() && self.update().is_none_or(|old| old.board.is_none());
         self.update = Some((update, now));
+        if let Some((identity, server)) = started {
+            self.board = Some(identity);
+            self.cursor.selected = (server.x, server.y);
+            self.cursor.offset = (0, 0);
+            self.follow();
+        }
+        if appeared {
+            self.follow();
+        }
         let seconds = self.elapsed(now).map(|elapsed| elapsed.as_secs());
         Effect {
             redraw: !same || seconds != self.shown_seconds,
@@ -217,6 +345,7 @@ impl App {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     fn key(code: KeyCode) -> Event {
         Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
@@ -306,6 +435,98 @@ pub(crate) mod tests {
             app.input(&interrupt).action,
             Some(Action::Send(ClientMessage::Quit { .. }))
         ));
+    }
+
+    /// A game on an empty board of this size.
+    fn game(width: usize, height: usize, wrap: bool) -> Update {
+        let rows = |character: char| vec![character.to_string().repeat(width); height];
+        Update {
+            board: Some(BoardView {
+                wrap,
+                server: Cell { x: 1, y: 1 },
+                pieces: rows('─'),
+                live: rows('.'),
+                marks: rows('.'),
+            }),
+            ..playing(0)
+        }
+    }
+
+    fn press(app: &mut App, code: KeyCode) -> Effect {
+        app.input(&key(code))
+    }
+
+    #[test]
+    fn a_new_board_selects_its_server_and_moves_stop_at_the_edges() {
+        let mut app = App::default();
+        app.resize(80, 24);
+        receive(&mut app, game(3, 3, false), Instant::now());
+        assert_eq!(app.cursor.selected, (1, 1));
+
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Left);
+            press(&mut app, KeyCode::Char('k'));
+        }
+        assert_eq!(app.cursor.selected, (0, 0));
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Char('l'));
+            press(&mut app, KeyCode::Down);
+        }
+        assert_eq!(app.cursor.selected, (2, 2));
+    }
+
+    #[test]
+    fn moves_go_around_a_wrapping_board() {
+        let mut app = App::default();
+        app.resize(80, 24);
+        receive(&mut app, game(3, 4, true), Instant::now());
+
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Right);
+
+        assert_eq!(app.cursor.selected, (0, 3));
+    }
+
+    #[test]
+    fn a_pause_keeps_the_selection_and_a_new_board_does_not() {
+        let mut app = App::default();
+        app.resize(80, 24);
+        let now = Instant::now();
+        receive(&mut app, game(3, 3, false), now);
+        press(&mut app, KeyCode::Right);
+
+        let paused = Update {
+            board: None,
+            status: Status::Paused,
+            ..game(3, 3, false)
+        };
+        receive(&mut app, paused, now);
+        receive(&mut app, game(3, 3, false), now);
+        assert_eq!(app.cursor.selected, (2, 1));
+
+        receive(&mut app, game(4, 3, false), now);
+        assert_eq!(app.cursor.selected, (1, 1));
+    }
+
+    #[test]
+    fn the_view_follows_the_selection_and_the_size_switches() {
+        let mut app = App::default();
+        // The board gets 30 columns by 7 rows.
+        app.resize(30, 10);
+        receive(&mut app, game(20, 20, false), Instant::now());
+
+        for _ in 0..15 {
+            press(&mut app, KeyCode::Right);
+            press(&mut app, KeyCode::Down);
+        }
+        assert_eq!(app.cursor.selected, (16, 16));
+        assert_eq!(app.cursor.offset, (7, 10));
+
+        assert!(press(&mut app, KeyCode::Char('z')).redraw);
+        assert_eq!(app.cursor.size, Some(Size::Full));
+        assert_eq!(app.cursor.offset, (11, 15));
     }
 
     #[test]

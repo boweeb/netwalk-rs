@@ -488,7 +488,7 @@ The compact size drops icons because an icon would cover the lines that show whi
 - **Line weight is a weak signal on its own.** Heavy lines are only about three times as thick as light ones. Color and the filled bulb carry most of the difference, and weight backs them up.
 - **A triangle does not reach the cell edge**, so a single-side server pointing up or down leaves a small gap before its neighbor's cable. This was accepted, because the server is meant to stand out.
 - **Icons need room to the right.** In the standard version of the font, many icons are drawn wider than one column, although the terminal counts them as one. The layout therefore leaves the next column blank or part of the same colored block. The bulbs fit in one column, so cables can touch them. This also works with the font's "Mono" version, where every icon fits.
-- **Colors come from a small named theme** in one place: live, dead, server, locked, tentative, and selection. It uses 24-bit color when the terminal reports support for it, and the nearest of the 256 standard colors otherwise.
+- **Colors come from a small named theme** in one place: live, dead, server, locked, tentative, and selection. It uses 24-bit color when the terminal reports support for it through `COLORTERM`, and 256 standard colors otherwise. Those are picked by hand, because the nearest match is the same gray for a locked cell, a tentative cell, and a selected plain one.
 - **Symbols are defined in the same place**, so changing an icon is a one-line edit.
 
 ### Later Frontends
