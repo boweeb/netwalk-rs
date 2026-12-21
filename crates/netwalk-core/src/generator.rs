@@ -142,7 +142,7 @@ impl fmt::Display for AttemptError {
             AttemptError::UniquenessUnproven => {
                 "the solver reached its limit before proving the board unique"
             }
-            AttemptError::NoScramble => "every scramble left the board solved",
+            AttemptError::NoScramble => "no scramble left the board unsolved",
         })
     }
 }
@@ -154,17 +154,17 @@ impl core::error::Error for AttemptError {}
 pub struct GenerateError {
     /// How many attempts were made.
     pub attempts: u32,
-    /// Why the last one failed.
-    pub last: AttemptError,
+    /// Why the last one failed. `None` when the limits allowed no attempt.
+    pub last: Option<AttemptError>,
 }
 
 impl fmt::Display for GenerateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "no puzzle in {} attempts; the last failed because {}",
-            self.attempts, self.last
-        )
+        write!(f, "no puzzle in {} attempts", self.attempts)?;
+        match self.last {
+            Some(last) => write!(f, "; the last failed because {last}"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -261,11 +261,11 @@ pub fn generate_attempt(
 ///
 /// Fails when every attempt does. The last reason is included.
 pub fn generate(rules: &LevelRules, seed: u64, limits: &Limits) -> Result<Puzzle, GenerateError> {
-    let mut last = AttemptError::NotUnique;
+    let mut last = None;
     for attempt in 0..limits.attempts {
         match generate_attempt(rules, seed, attempt, limits) {
             Ok(puzzle) => return Ok(puzzle),
-            Err(error) => last = error,
+            Err(error) => last = Some(error),
         }
     }
     Err(GenerateError {
@@ -395,6 +395,7 @@ mod tests {
     use crate::game::{Action, Game, Status};
     use crate::level::builtin_levels;
     use crate::time::PlayTime;
+    use alloc::string::ToString;
     use proptest::prelude::{ProptestConfig, Strategy, TestCaseError, any};
     use proptest::{prop_assert, prop_assert_eq, proptest};
 
@@ -616,7 +617,7 @@ mod tests {
         let error = generate(&rules, 1, &starved).unwrap_err();
 
         assert_eq!(error.attempts, 5);
-        assert_eq!(error.last, AttemptError::UniquenessUnproven);
+        assert_eq!(error.last, Some(AttemptError::UniquenessUnproven));
         // The same level without the requirement does succeed.
         assert!(generate(&rules.with_unique(false), 1, &starved).is_ok());
     }
@@ -669,7 +670,10 @@ mod tests {
             ..Limits::CURRENT
         };
 
-        assert!(generate(&rules(5, 5), 1, &none).is_err());
+        let error = generate(&rules(5, 5), 1, &none).unwrap_err();
+
+        assert_eq!(error.last, None);
+        assert_eq!(error.to_string(), "no puzzle in 0 attempts");
     }
 
     #[test]

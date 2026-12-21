@@ -7,6 +7,7 @@
 
 use crate::board::{MAX_SIZE, MIN_SIZE};
 use crate::snapshot::printable_code;
+use alloc::collections::BTreeSet;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
@@ -499,12 +500,12 @@ pub fn parse_levels(text: &str, taken: &[&str]) -> Result<LoadedLevels, SyntaxEr
             return Ok(loaded);
         }
     };
-    let mut ids: Vec<String> = taken.iter().map(ToString::to_string).collect();
+    let mut ids: BTreeSet<String> = taken.iter().map(ToString::to_string).collect();
     for (index, entry) in entries.iter().enumerate() {
         let number = index + 1;
         match convert(entry, &ids) {
             Ok(level) => {
-                ids.push(level.id().to_string());
+                ids.insert(level.id().to_string());
                 loaded.levels.push(level);
             }
             Err((id, kind)) => loaded.problems.push(Problem {
@@ -519,7 +520,7 @@ pub fn parse_levels(text: &str, taken: &[&str]) -> Result<LoadedLevels, SyntaxEr
 
 type Failure = (Option<String>, ProblemKind);
 
-fn convert(entry: &Value, taken: &[String]) -> Result<Level, Failure> {
+fn convert(entry: &Value, taken: &BTreeSet<String>) -> Result<Level, Failure> {
     let Value::Table(table) = entry else {
         return Err((None, ProblemKind::NotATable));
     };
@@ -587,7 +588,7 @@ fn convert(entry: &Value, taken: &[String]) -> Result<Level, Failure> {
     };
     let level =
         Level::new(id_text, name, description, rules).map_err(|e| fail(ProblemKind::Text(e)))?;
-    if taken.iter().any(|known| known == level.id()) {
+    if taken.contains(level.id()) {
         return Err(fail(ProblemKind::RepeatedId(level.id().to_string())));
     }
     Ok(level)

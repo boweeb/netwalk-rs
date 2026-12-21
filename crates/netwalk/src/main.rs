@@ -34,8 +34,8 @@ enum Command {
     ///
     /// Give a built-in level and optionally a seed, or a puzzle code. The same
     /// level and seed always print the same puzzle. Exits with 0 on success,
-    /// 1 when no puzzle could be generated, and 2 when the level or code is
-    /// invalid.
+    /// 1 when no puzzle could be generated, 2 when the level or code is
+    /// invalid, and 101 when the system supplies no seed.
     Generate {
         /// The level to generate, such as `newbie`, `normal`, or `nerd`.
         #[arg(required_unless_present = "code", conflicts_with = "code")]

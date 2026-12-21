@@ -324,10 +324,14 @@ impl Replay {
         self.rules
     }
 
-    /// Where the game began, when the replay says.
+    /// Where the game began, when the replay says. A start from a puzzle code
+    /// says so by itself, though an `origin` line takes precedence.
     #[must_use]
     pub const fn origin(&self) -> Option<Origin> {
-        self.origin
+        match (self.origin, &self.start) {
+            (None, Start::Puzzle(_)) => Some(Origin::Puzzle),
+            (origin, _) => origin,
+        }
     }
 
     /// The level's identifier, when the replay has one.
@@ -1581,6 +1585,20 @@ mod puzzle_start_tests {
         assert_eq!(again.start(), replay.start());
         let kinds = |r: &Replay| r.steps().iter().map(|s| s.kind.clone()).collect::<Vec<_>>();
         assert_eq!(kinds(&again), kinds(&replay));
+    }
+
+    #[test]
+    fn a_start_from_a_code_is_a_puzzle_unless_a_line_says_otherwise() {
+        let code = code(GENERATOR_VERSION);
+        let plain = Replay::parse(&format!("replay 1\nstart puzzle {code}\n")).unwrap();
+        let marked = format!("replay 1\norigin snapshot\nstart puzzle {code}\n");
+
+        assert_eq!(plain.origin(), Some(Origin::Puzzle));
+        assert_eq!(Replay::from_puzzle(code).origin(), Some(Origin::Puzzle));
+        assert_eq!(
+            Replay::parse(&marked).unwrap().origin(),
+            Some(Origin::Snapshot)
+        );
     }
 
     #[test]

@@ -8,13 +8,16 @@
 //!
 //! Work is counted in steps, so that a limit never depends on the machine:
 //!
-//! - one for each cell the side-agreement rule revises,
+//! - one each time the side-agreement rule examines a cell, whether or not
+//!   that narrows it,
 //! - one for each piece, every time the loop and sealed-group rules are run
 //!   over the whole board,
 //! - one for each orientation assumed by the try-each-orientation rule,
 //! - one for each node the search visits.
 //!
-//! Cells are always visited in row-major order and queued first in, first out.
+//! The queue is first in, first out. It starts with every cell in row-major
+//! order. A narrowed cell then queues its neighbors in north, east, south,
+//! west order, skipping any already queued.
 //!
 //! **Changing any rule, the order of deduction, or what counts as a step can
 //! change which boards reach the limit, and so which puzzles a seed produces.

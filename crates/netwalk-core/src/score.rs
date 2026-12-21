@@ -13,6 +13,7 @@
 //! nearest whole score. Intermediate values use 128 bits.
 
 use crate::board::Board;
+use crate::game::{Game, Status};
 use crate::time::PlayTime;
 
 /// Milliseconds of target time for each piece that is not four-way.
@@ -53,17 +54,21 @@ pub fn target_millis(board: &Board) -> u64 {
 }
 
 impl Score {
-    /// Scores a finished game on `board`, which gives the target time.
+    /// Scores a won game. Its board gives the target time.
     ///
-    /// Returns `None` for a game without par, because a snapshot's board may
-    /// have been edited, and for a game with no moves, which cannot be won.
+    /// Returns `None` for a game that is not won, for a game without par,
+    /// because a snapshot's board may have been edited, and for one won with
+    /// no moves, which is a snapshot that was loaded already solved.
     #[must_use]
-    pub fn calculate(
-        board: &Board,
-        par: Option<u32>,
-        moves: u32,
-        elapsed: PlayTime,
-    ) -> Option<Score> {
+    pub fn calculate(game: &Game, par: Option<u32>) -> Option<Score> {
+        if game.status() != Status::Won {
+            return None;
+        }
+        Score::from_parts(game.board(), par, game.moves(), game.elapsed())
+    }
+
+    /// The arithmetic, apart from the question of whether the game is over.
+    fn from_parts(board: &Board, par: Option<u32>, moves: u32, elapsed: PlayTime) -> Option<Score> {
         let par = u128::from(par?);
         let moves = u128::from(moves);
         let target = u128::from(target_millis(board));
@@ -87,6 +92,8 @@ impl Score {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::Action;
+    use crate::piece::Turn;
     use crate::testing::tree_board;
     use proptest::prelude::{any, prop_assert, prop_assert_eq, proptest};
 
@@ -115,7 +122,7 @@ mod tests {
     fn finishing_at_par_in_the_target_time_scores_1000() {
         let (board, target) = board_and_target();
 
-        let score = Score::calculate(&board, Some(40), 40, PlayTime::from_millis(target)).unwrap();
+        let score = Score::from_parts(&board, Some(40), 40, PlayTime::from_millis(target)).unwrap();
 
         assert_eq!(score.score, 1000);
         assert_eq!(score.efficiency_thousandths, 1000);
@@ -132,7 +139,7 @@ mod tests {
         // That board's target is 270 seconds.
         assert_eq!(target_millis(&board), 270_000);
 
-        let score = Score::calculate(&board, Some(80), 100, PlayTime::from_millis(180_000));
+        let score = Score::from_parts(&board, Some(80), 100, PlayTime::from_millis(180_000));
 
         let score = score.unwrap();
         assert_eq!(score.score, 960);
@@ -153,15 +160,46 @@ mod tests {
     fn a_game_without_par_has_no_score() {
         let (board, _) = board_and_target();
 
-        assert_eq!(Score::calculate(&board, None, 10, PlayTime::ZERO), None);
-        assert_eq!(Score::calculate(&board, Some(5), 0, PlayTime::ZERO), None);
+        assert_eq!(Score::from_parts(&board, None, 10, PlayTime::ZERO), None);
+        assert_eq!(Score::from_parts(&board, Some(5), 0, PlayTime::ZERO), None);
+    }
+
+    #[test]
+    fn only_a_won_game_has_a_score() {
+        let solved = tree_board(5, 5, false, 2, false);
+        let (pos, _) = solved
+            .pieces()
+            .find(|(_, piece)| piece.is_terminal())
+            .unwrap();
+        let mut start = solved.clone();
+        start.rotate(pos, Turn::Clockwise);
+        let mut game = Game::new(start);
+        assert_eq!(Score::calculate(&game, Some(1)), None);
+
+        game.apply(
+            Action::Rotate {
+                pos,
+                turn: Turn::CounterClockwise,
+            },
+            PlayTime::from_millis(1_000),
+        )
+        .unwrap();
+
+        assert_eq!(
+            Score::calculate(&game, Some(1)),
+            Score::from_parts(&solved, Some(1), 1, PlayTime::from_millis(1_000))
+        );
+        assert!(Score::calculate(&game, Some(1)).is_some());
+        assert_eq!(Score::calculate(&game, None), None);
+        // Loaded already solved: won, but with no moves to score.
+        assert_eq!(Score::calculate(&Game::new(solved), Some(1)), None);
     }
 
     #[test]
     fn beating_par_raises_efficiency_above_one() {
         let (board, target) = board_and_target();
 
-        let score = Score::calculate(&board, Some(50), 25, PlayTime::from_millis(target)).unwrap();
+        let score = Score::from_parts(&board, Some(50), 25, PlayTime::from_millis(target)).unwrap();
 
         assert_eq!(score.efficiency_thousandths, 2000);
     }
@@ -176,7 +214,7 @@ mod tests {
             // The biggest board has 4096 pieces.
             let board = tree_board(64, 64, true, 3, false);
 
-            let score = Score::calculate(&board, Some(par), moves, PlayTime::from_millis(millis));
+            let score = Score::from_parts(&board, Some(par), moves, PlayTime::from_millis(millis));
 
             prop_assert!(score.is_some());
         }
@@ -190,7 +228,7 @@ mod tests {
             let board = tree_board(10, 9, false, 11, false);
             let target = u128::from(target_millis(&board));
 
-            let score = Score::calculate(&board, Some(par), moves, PlayTime::from_millis(millis))
+            let score = Score::from_parts(&board, Some(par), moves, PlayTime::from_millis(millis))
                 .unwrap();
 
             let expected = rounded_ratio(
@@ -199,7 +237,7 @@ mod tests {
             );
             prop_assert_eq!(u128::from(score.score), expected);
             // More time never raises the score.
-            let later = Score::calculate(&board, Some(par), moves, PlayTime::from_millis(millis + 1_000))
+            let later = Score::from_parts(&board, Some(par), moves, PlayTime::from_millis(millis + 1_000))
                 .unwrap();
             prop_assert!(later.score <= score.score);
         }

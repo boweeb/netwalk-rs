@@ -1,4 +1,5 @@
 ---
+updated_date: '2026-12-21T15:30:58Z'
 id: decision-0010
 title: Solver steps and deduction order are part of the generator
 date: '2026-12-20T23:01:42Z'
@@ -13,7 +14,7 @@ The generator accepts a puzzle only when the solver proves it unique within a st
 ## Decision
 
 <!-- SECTION:DECISION:BEGIN -->
-Steps are counted per revised cell, per whole-board pass (one per piece), per assumed orientation, and per search node. Deduction order is row-major and first in, first out. Rule 3 also forces a group's only remaining way out. Orientations are deduplicated by symmetry. The search is iterative and picks the fewest-options cell. Changing any of these requires a new generator version.
+Steps are counted each time side agreement examines a cell (narrowed or not), per whole-board pass (one per piece), per assumed orientation, and per search node. The queue is first in, first out: every cell in row-major order, then the neighbors of each narrowed cell in north, east, south, west order, skipping any already queued. Rule 3 also forces a group's only remaining way out. Orientations are deduplicated by symmetry. The search is iterative and picks the fewest-options cell. Changing any of these requires a new generator version.
 <!-- SECTION:DECISION:END -->
 
 ## Consequences
