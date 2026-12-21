@@ -299,11 +299,14 @@ Messages are JSON, one per line. This can be inspected with ordinary tools and i
 ← {"type":"update","number":42,"status":"playing","moves":8,"elapsed_ms":15230,"board":{...}}
 ```
 
-- **The client speaks first.** Until a valid greeting arrives, the session sends nothing except a refusal that gives the reason.
+- **The client speaks first.** Until a valid greeting arrives, the session sends nothing except a `rejected` message that gives the reason and the supported version. The connection is then closed.
+- **Unknown keys in a client message are errors**, so a time, or a misspelled option, cannot be silently ignored.
+- **An accepted reply carries at most one extra key**, named for what it holds: `events`, `levels`, `scores`, or `snapshot`. A refused reply carries `refusal`, a word such as `"busy"` or an object such as `{"locked":{"x":2,"y":1}}`.
 - **Every request gets one reply**, either accepted or refused, matched by `id`. An `id` belongs to one connection and is not remembered afterward. If a connection is lost, the session does not resend replies or recognize a repeated `id`. A reconnecting client compares its last action with the next update, which carries the complete visible state (status, moves, annotations, and the board unless paused), and decides from that whether the action took effect before sending it again. Some actions cannot be told apart this way, such as pausing while already paused, and repeating them is harmless. An accepted reply lists the events it caused, and gives the number of the first update that includes its effect, because replies and updates travel separately.
 - **Snapshots are a request.** The reply contains the snapshot text, and the client decides where to save it. The request is refused whenever updates omit the board, which includes while generating.
 - **Updates carry the complete visible state** and a sequence number. All clients receive the same updates. While paused, the board is absent.
-- **The board is sent as rows of text**, using snapshot notation for pieces and parallel rows for liveness and annotations. This keeps large boards compact.
+- **The board is sent as rows of text**, using snapshot notation for pieces and parallel rows for liveness (`#` or `.`) and annotations (`L`, `?`, or `.`). This keeps large boards compact.
+- **The JSON form is fixed by golden tests** in `crates/netwalk-protocol/tests/golden.rs`.
 - **An incompatible protocol version is refused**, and the reply states the supported version.
 - **Incoming lines have a maximum length**, and the greeting has a deadline.
 
