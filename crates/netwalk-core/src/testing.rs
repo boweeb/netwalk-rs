@@ -1,7 +1,7 @@
 //! Helpers shared by the tests of several modules.
 
 use crate::board::{Board, BoardError, Pos};
-use crate::piece::{Piece, Turn};
+use crate::piece::{Piece, Side, Turn};
 use alloc::vec::Vec;
 use proptest::prelude::*;
 
@@ -98,4 +98,103 @@ pub fn tree_board(width: usize, height: usize, wrap: bool, seed: u64, scramble: 
 pub fn arb_board(scramble: bool) -> impl Strategy<Value = Board> {
     (3usize..=8, 3usize..=8, any::<bool>(), any::<u64>())
         .prop_map(move |(w, h, wrap, seed)| tree_board(w, h, wrap, seed, scramble))
+}
+
+/// The same pieces with `swaps` pairs exchanged. The open-side total is
+/// unchanged, so the board is valid, but it is rarely solvable.
+pub fn swapped(board: &Board, swaps: u64, seed: u64) -> Board {
+    let positions: Vec<Pos> = board.pieces().map(|(pos, _)| pos).collect();
+    let mut cells: Vec<Option<Piece>> = board.positions().map(|p| board.piece_at(p)).collect();
+    for k in 0..swaps {
+        let n = positions.len() as u64;
+        let a = usize::try_from(mix(seed, 2 * k) % n).unwrap();
+        let b = usize::try_from(mix(seed, 2 * k + 1) % n).unwrap();
+        let (ia, ib) = (
+            board.index(positions[a]).unwrap(),
+            board.index(positions[b]).unwrap(),
+        );
+        cells.swap(ia, ib);
+    }
+    Board::new(
+        board.width(),
+        board.height(),
+        board.wraps(),
+        board.server(),
+        cells,
+    )
+    .unwrap()
+}
+
+/// A solved board with up to `holes` terminals removed, leaving empty cells.
+/// The server is kept. What remains is still a tree, so the board is valid.
+pub fn punched(board: &Board, holes: u64, seed: u64) -> Board {
+    let mut current = board.clone();
+    for k in 0..holes {
+        let terminals: Vec<Pos> = current
+            .pieces()
+            .filter(|&(pos, piece)| piece.is_terminal() && pos != current.server())
+            .map(|(pos, _)| pos)
+            .collect();
+        if terminals.is_empty() {
+            break;
+        }
+        let pos = terminals[usize::try_from(mix(seed, 500 + k)).unwrap_or(0) % terminals.len()];
+        let Some(piece) = current.piece_at(pos) else {
+            break;
+        };
+        let Some(side) = Side::ALL.into_iter().find(|&s| piece.is_open(s)) else {
+            break;
+        };
+        let Some(neighbor) = current.neighbor(pos, side) else {
+            break;
+        };
+        let Some(other) = current.piece_at(neighbor) else {
+            break;
+        };
+        let kept: Vec<Side> = Side::ALL
+            .into_iter()
+            .filter(|&s| other.is_open(s) && s != side.opposite())
+            .collect();
+        let Ok(reduced) = Piece::from_sides(&kept) else {
+            break;
+        };
+        let cells = current
+            .positions()
+            .map(|p| {
+                if p == pos {
+                    None
+                } else if p == neighbor {
+                    Some(reduced)
+                } else {
+                    current.piece_at(p)
+                }
+            })
+            .collect();
+        current = Board::new(
+            current.width(),
+            current.height(),
+            current.wraps(),
+            current.server(),
+            cells,
+        )
+        .unwrap();
+    }
+    current
+}
+
+/// Strategy for small boards of every kind the solver meets: solvable or not,
+/// bounded or wrapping, with and without empty cells.
+pub fn arb_solver_board() -> impl Strategy<Value = Board> {
+    (
+        3usize..=5,
+        3usize..=4,
+        any::<bool>(),
+        any::<u64>(),
+        0u64..=3,
+        0u64..=2,
+    )
+        .prop_map(|(w, h, wrap, seed, holes, swaps)| {
+            let tree = tree_board(w, h, wrap, seed, false);
+            swapped(&punched(&tree, holes, seed), swaps, seed)
+        })
 }

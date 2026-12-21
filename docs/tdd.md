@@ -133,7 +133,7 @@ denominator = moves × (target + elapsed)
 score       = (2 × numerator + denominator) / (2 × denominator)
 ```
 
-The division rounds down, which makes the whole expression round to nearest. Intermediate values use 128 bits.
+The division rounds down, which makes the whole expression round to nearest. Intermediate values use 128 bits. The target time is 3000 milliseconds for every piece that is not four-way, the server included. Efficiency and speed are also available on their own, each in thousandths rounded to the nearest, for the results screen. The score is computed from the exact values, not from those rounded ones. A game with no par, or no moves, has no score.
 
 ### Randomness
 
@@ -149,7 +149,9 @@ The generator follows the PRD's steps. Each attempt grows a tree, checks the emp
 
 The core exposes one attempt at a time, and the caller loops over attempt numbers until one succeeds or the limit is reached. The generation worker can therefore check for cancellation between attempts without the core knowing about threads. Canceling never affects which puzzle a seed produces, because it only discards the result.
 
-Work is limited by the number of attempts, solver steps per attempt, and scrambles per board. Their values are set by measurement before the first golden puzzles are recorded, and they must keep a single attempt short enough for canceling to feel prompt.
+The order of random draws is fixed. A random server takes its column and then its row, each from the inner cells. Growth then repeats: pick a frontier piece, remove it from the frontier if it is full or has no empty neighbor, and otherwise pick one of its empty neighbors in north, east, south, west order. A level with empty cells stops growing when a tenth of the cells, rounded to the nearest, remain empty, and a level without them rejects the attempt if any cell is left. Scrambling draws a turn count from zero to three for every piece in row-major order, four-way pieces included, and draws again if every piece is live. Range selection discards values below `2^32 mod n` so every result is equally likely.
+
+Work is limited by the number of attempts, solver steps per attempt, and scrambles per board. Their values were set by measurement before the first golden puzzles were recorded (200 attempts, 10 million solver steps, 64 scrambles; see decision-0013 for the evidence and `examples/measure.rs` to repeat it), and they must keep a single attempt short enough for canceling to feel prompt.
 
 The limits are part of the generator's definition: changing any of them can change which puzzle a seed produces, and so requires a new generator version. **The same is true of the solver's deduction order and the way it counts steps.** A better solver can settle a board that used to reach the limit, so that an earlier attempt succeeds. Golden tests rarely catch this, because few boards reach the limit.
 
@@ -172,6 +174,8 @@ The solver takes the board's shapes and ignores their current orientation. Each 
 2. Try each remaining orientation, and drop those that lead to a contradiction.
 3. If undecided cells remain, branch on one with the fewest options, and stop after finding a second solution.
 
+Work is counted in steps: one each time side agreement examines a cell, whether or not that narrows it, one per piece each time the loop and sealed-group rules run over the whole board, one for each orientation the try-each-orientation rule assumes, and one for each search node. The queue is first in, first out: it starts with every cell in row-major order, and a narrowed cell then queues its neighbors in north, east, south, west order, skipping any already queued. The sealed-group rule also forces the only remaining way out of a group, and the search picks the undecided cell with the fewest options, first in row-major order among equals. Each of these is part of the generator's definition.
+
 `LimitReached` is a separate outcome so that a caller cannot mistake it for an answer. It includes the first solution, if one was found before the limit.
 
 ### Puzzle Codes
@@ -180,6 +184,9 @@ A puzzle code packs the code format version, generator version, width, height, r
 
 - Width and height each take one byte. The maximum board size is 64×64.
 - The flags hold each yes-or-no rule and the server placement. The checksum is 16 bits.
+- The bytes are, in order: the code format (1), the generator version, width, height, the flags, the seed in little-endian order, and the checksum in big-endian order. The flags are, from the lowest bit: wrap, four-way tiles, four-way server, unique, empty cells, random server. Bits above those must be zero. The checksum is CRC-16/IBM-3740 of the first 13 bytes.
+- Decoding accepts any case, ignores spaces and hyphens, and reads `O` as zero and `I` or `L` as one. Problems are reported in this order: length, character, checksum, format, flags, size. The checksum comes before everything it protects, so a typo is reported as a typo.
+- A replay can start from a code with `start puzzle CODE`. The puzzle is made when the script is loaded, which fails for a code from another generator version, because no board is stored.
 - Only the current generator version is supported. An older code is refused with a message that says so. Only generating is refused: reading a code out of a snapshot, recording, or suspended game still works, because those also store the board.
 
 ### Text Formats
@@ -408,7 +415,9 @@ unique = true
 empty_cells = false
 ```
 
-Unknown keys are errors, so that a misspelled rule is not silently ignored. The file is first parsed as generic TOML, and each level is then converted separately. Converting the whole file at once would let one bad level reject the rest. Built-in levels use the same format, compiled into the program, and their identifiers cannot be reused.
+Only `id`, `name`, `width`, and `height` are required. A missing `description` is empty, and a missing rule takes the default of a plain bounded board: `wrap = false`, `four_way_tiles = true`, `four_way_server = true`, `server = "centered"`, `unique = true`, and `empty_cells = false`. An `id` is 1 to 32 letters, digits, hyphens, or underscores. Names and descriptions are single lines of printable text.
+
+Unknown keys are errors, so that a misspelled rule is not silently ignored. The file is first parsed as generic TOML, and each level is then converted separately. Converting the whole file at once would let one bad level reject the rest. Built-in levels use the same format, compiled into the program, and their identifiers cannot be reused. The core reads the generic TOML with the `toml` crate, which works without the standard library, and returns the levels that loaded together with a list of skipped ones and the reason for each. Text that is not valid TOML returns an error and no levels.
 
 A puzzle code contains rules but no level name. When its rules match a known level, the game counts toward that level's scores. If several match, built-in levels come first, then custom levels in file order. A game started by choosing a level always belongs to that level. Otherwise it is scored but not ranked.
 
@@ -493,6 +502,8 @@ The compact size drops icons because an icon would cover the lines that show whi
 | `netwalk scores` | Print the high scores |
 | `netwalk generate` | Print a new puzzle as a snapshot |
 
+`netwalk generate LEVEL [--seed N]` or `netwalk generate --code CODE` prints the puzzle as a snapshot, with its par and puzzle code. Without a seed, one comes from the operating system. It exits with 0 on success, 1 when generation runs out of attempts, 2 when the level or code is invalid (including a code from another generator version), and 101 if the system supplies no seed. Only built-in levels can be named until custom levels are loaded from the settings directory.
+
 Results go to standard output. Logs and diagnostics go to standard error, except while the terminal frontend is running, when they go to a file so that they do not corrupt the display.
 
 ## Dependencies
@@ -543,7 +554,7 @@ Properties worth stating from the start:
 - Every generated puzzle is solvable and starts unsolved. It is also unique when its level requires that.
 - A session gives the same result with and without observers.
 
-The PRD's self-test, generating puzzles and playing the solver's solutions, runs as an ordinary test with a small count and can be run longer on demand.
+The PRD's self-test, generating puzzles and playing the solver's solutions, runs as an ordinary test with a small count and can be run longer on demand. It is `crates/netwalk-core/tests/self_test.rs`, and `NETWALK_SELF_TEST=COUNT` sets the number of puzzles for each level.
 
 ## Code Style
 

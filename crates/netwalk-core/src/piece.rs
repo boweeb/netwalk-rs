@@ -163,6 +163,26 @@ impl Piece {
         Piece(turned)
     }
 
+    /// The fewest quarter-turns that make this piece look like `target`, and
+    /// which way to turn. Pieces that look the same in several orientations
+    /// take the cheapest. `None` when the shapes differ.
+    #[must_use]
+    pub fn turns_to(self, target: Piece) -> Option<(Turn, u8)> {
+        let mut clockwise = self;
+        let mut counter = self;
+        for count in 0..=2 {
+            if clockwise == target {
+                return Some((Turn::Clockwise, count));
+            }
+            if counter == target {
+                return Some((Turn::CounterClockwise, count));
+            }
+            clockwise = clockwise.rotated(Turn::Clockwise);
+            counter = counter.rotated(Turn::CounterClockwise);
+        }
+        None
+    }
+
     /// The line-drawing character that shows this piece.
     #[must_use]
     pub const fn glyph(self) -> char {

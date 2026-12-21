@@ -10,28 +10,40 @@ extern crate alloc;
 extern crate std;
 
 pub mod board;
+pub mod code;
 pub mod game;
+pub mod generator;
+pub mod level;
 pub mod piece;
 pub mod replay;
+pub mod score;
 pub mod snapshot;
+pub mod solver;
 #[cfg(test)]
 mod testing;
 pub mod time;
 
 pub use board::{Board, BoardError, Liveness, MAX_SIZE, MIN_SIZE, Pos};
+pub use code::{CodeError, CodeGenerateError, PuzzleCode};
 pub use game::{
     Action, Annotation, Event, Game, Logged, RULES_VERSION, Refusal, RestoreError, Status,
+};
+pub use generator::{
+    AttemptError, GENERATOR_VERSION, GenerateError, Limits, Puzzle, generate, generate_attempt,
+};
+pub use level::{
+    Level, LevelRules, LoadedLevels, Problem, ProblemKind, ServerPlacement, SizeOutOfRange,
+    SyntaxError, TextError, builtin_levels, parse_levels,
 };
 pub use piece::{Piece, PieceError, Side, Turn};
 pub use replay::{
     Expectation, InvalidLevel, InvalidPath, Mismatch, Origin, Replay, ReplayError, ReplayErrorKind,
     Start, Step, StepKind, TimedAction,
 };
+pub use score::{Score, target_millis};
 pub use snapshot::{ParseError, ParseErrorKind, Snapshot, TakeError};
+pub use solver::{Outcome, Report, Solution, solve, solve_with_report};
 pub use time::{PlayTime, TimeError};
-
-// The generator's source of randomness. Only tests use it so far.
-use chacha20 as _;
 
 #[cfg(test)]
 mod tests {
