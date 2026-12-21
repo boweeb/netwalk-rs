@@ -5,6 +5,7 @@ use super::*;
 use crate::outbox::REPLY_CAPACITY;
 use netwalk_protocol::{self as protocol, Event, StartSource, Status as View};
 
+mod scores;
 mod suspend;
 
 /// The PRD's example position, two turns from solved.

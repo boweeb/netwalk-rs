@@ -91,17 +91,21 @@ impl Session {
         }
     }
 
+    /// The level with this identifier.
+    pub(super) fn level(&self, id: &str) -> Result<&Level, Refusal> {
+        self.levels
+            .iter()
+            .find(|level| level.id() == id)
+            .ok_or_else(|| {
+                let id = id.escape_debug();
+                invalid(&format!("there is no level \"{id}\""))
+            })
+    }
+
     fn check(&self, source: &StartSource) -> Result<Checked, Refusal> {
         match source {
             StartSource::Level(id) => {
-                let level = self
-                    .levels
-                    .iter()
-                    .find(|level| level.id() == id)
-                    .ok_or_else(|| {
-                        let id = id.escape_debug();
-                        invalid(&format!("there is no level \"{id}\""))
-                    })?;
+                let level = self.level(id)?;
                 let seed = (self.seed)().map_err(|message| Refusal::Failed { message })?;
                 Ok(Checked::Generate(
                     PuzzleCode::new(*level.rules(), seed),

@@ -13,6 +13,7 @@ netwalk-protocol.workspace = true
 etcetera.workspace = true
 getrandom.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 toml.workspace = true
 signal-hook.workspace = true

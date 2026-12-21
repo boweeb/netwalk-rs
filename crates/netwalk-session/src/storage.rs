@@ -8,6 +8,7 @@ use std::ffi::OsString;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tempfile::NamedTempFile;
 
 /// The name of the program's directory inside each base directory.
@@ -135,6 +136,32 @@ fn parent(path: &Path) -> io::Result<&Path> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path has no directory"))
 }
 
+const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
+
+/// The day in UTC, as `YYYY-MM-DD`. The standard library knows no time zones
+/// and no calendar, and this is all of one that is needed.
+pub(crate) fn utc_date(time: SystemTime) -> String {
+    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let days = since.as_secs() / SECONDS_PER_DAY;
+    // Howard Hinnant's algorithm. It counts in 400-year eras from March 1 of
+    // year zero, so that the leap day ends each year.
+    let from_march = days + 719_468;
+    let era = from_march / 146_097;
+    let day_of_era = from_march % 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let month = if month_from_march < 10 {
+        month_from_march + 3
+    } else {
+        month_from_march - 9
+    };
+    let year = era * 400 + year_of_era + u64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 /// An exclusive hold on a data file, released when dropped.
 ///
 /// The lock is on a separate file that is never renamed or deleted. Locking
@@ -210,6 +237,21 @@ mod tests {
         assert_eq!(found.suspended_file(), state.join("suspended.replay"));
         assert_eq!(found.recordings_dir(), state.join("recordings"));
         assert_eq!(found.log_dir(), state);
+    }
+
+    #[test]
+    fn dates_follow_the_calendar() {
+        for (seconds, date) in [
+            (0, "1970-01-01"),
+            (951_782_400, "2000-02-29"),
+            (951_868_799, "2000-02-29"),
+            (951_868_800, "2000-03-01"),
+            (1_798_761_599, "2026-12-31"),
+            (4_107_542_400, "2100-03-01"),
+        ] {
+            let time = UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            assert_eq!(utc_date(time), date);
+        }
     }
 
     #[test]

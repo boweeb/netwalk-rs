@@ -137,6 +137,27 @@ const fn normalize(c: char) -> char {
     }
 }
 
+impl LevelRules {
+    /// The rules as a puzzle code holds them: width, height, and one flag per
+    /// yes-or-no rule. Equal rules, and only those, pack the same.
+    #[must_use]
+    pub fn packed(&self) -> [u8; 3] {
+        let flags = [
+            (self.wraps(), WRAP),
+            (self.four_way_tiles(), FOUR_WAY_TILES),
+            (self.four_way_server(), FOUR_WAY_SERVER),
+            (self.unique(), UNIQUE),
+            (self.empty_cells(), EMPTY_CELLS),
+            (self.server() == ServerPlacement::Random, RANDOM_SERVER),
+        ]
+        .iter()
+        .fold(0, |bits, &(on, flag)| if on { bits | flag } else { bits });
+        // Sizes are at most 64, so they fit in a byte.
+        let byte = |cells: usize| u8::try_from(cells).unwrap_or(u8::MAX);
+        [byte(self.width()), byte(self.height()), flags]
+    }
+}
+
 impl PuzzleCode {
     /// A code for the current generator.
     #[must_use]
@@ -242,24 +263,10 @@ impl PuzzleCode {
     }
 
     fn bytes(&self) -> Vec<u8> {
-        let rules = &self.rules;
-        let flags = [
-            (rules.wraps(), WRAP),
-            (rules.four_way_tiles(), FOUR_WAY_TILES),
-            (rules.four_way_server(), FOUR_WAY_SERVER),
-            (rules.unique(), UNIQUE),
-            (rules.empty_cells(), EMPTY_CELLS),
-            (rules.server() == ServerPlacement::Random, RANDOM_SERVER),
-        ]
-        .iter()
-        .fold(0, |bits, &(on, flag)| if on { bits | flag } else { bits });
         let mut bytes = Vec::with_capacity(BYTES);
         bytes.push(FORMAT_VERSION);
         bytes.push(self.generator);
-        // Sizes are at most 64, so they fit in a byte.
-        bytes.push(u8::try_from(rules.width()).unwrap_or(u8::MAX));
-        bytes.push(u8::try_from(rules.height()).unwrap_or(u8::MAX));
-        bytes.push(flags);
+        bytes.extend_from_slice(&self.rules.packed());
         bytes.extend_from_slice(&self.seed.to_le_bytes());
         bytes.extend_from_slice(&checksum(&bytes).to_be_bytes());
         bytes

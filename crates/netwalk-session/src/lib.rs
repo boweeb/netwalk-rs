@@ -9,6 +9,7 @@ mod clock;
 mod generation;
 mod outbox;
 mod runner;
+mod scores;
 mod script;
 mod session;
 mod settings;

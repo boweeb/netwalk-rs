@@ -360,6 +360,7 @@ dependencies = [
  "netwalk-core",
  "netwalk-protocol",
  "serde",
+ "serde_json",
  "signal-hook",
  "tempfile",
  "toml",
