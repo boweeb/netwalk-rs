@@ -6,7 +6,7 @@
 //! not supply time.
 
 use crate::client::{ClientReceiver, ClientSender, ConnectionId};
-use crate::clock::SuppliedClock;
+use crate::clock::Clock;
 use crate::outbox::Outbox;
 use crate::runner::{Failure, FailureKind};
 use crate::translate;
@@ -20,8 +20,13 @@ use std::fmt;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+/// How often an unchanged state is published, so that a client that missed an
+/// update soon catches up.
+const IDLE_PUBLISH: Duration = Duration::from_secs(1);
 
 #[cfg(test)]
 mod tests;
@@ -109,7 +114,11 @@ impl Current {
 #[derive(Debug)]
 struct Session {
     current: Option<Current>,
-    clock: SuppliedClock,
+    clock: Clock,
+    /// The instant the message being handled arrived.
+    now: Instant,
+    /// When the latest update was published.
+    published: Instant,
     clients: BTreeMap<ConnectionId, Client>,
     /// The connection that holds control.
     controller: Option<ConnectionId>,
@@ -146,7 +155,7 @@ impl std::error::Error for SessionLost {}
 ///
 /// Fails when the system cannot start a thread.
 pub fn start() -> io::Result<SessionHandle> {
-    SessionHandle::spawn(Session::new(None))
+    SessionHandle::spawn(Session::new(None, Clock::real(PlayTime::ZERO)))
 }
 
 impl SessionHandle {
@@ -165,7 +174,9 @@ impl SessionHandle {
 
     /// Starts a session that already holds a game, for playback.
     pub(crate) fn playback(game: Game, start: &Snapshot) -> io::Result<SessionHandle> {
-        SessionHandle::spawn(Session::new(Some(Current::from_snapshot(game, start))))
+        let clock = Clock::supplied(game.elapsed());
+        let current = Current::from_snapshot(game, start);
+        SessionHandle::spawn(Session::new(Some(current), clock))
     }
 
     /// Opens a connection. The client's first message must be its greeting.
@@ -238,25 +249,55 @@ impl Drop for SessionHandle {
 }
 
 impl Session {
-    fn new(current: Option<Current>) -> Session {
-        let elapsed = current
-            .as_ref()
-            .map_or(PlayTime::ZERO, |current| current.game.elapsed());
-        Session {
+    fn new(current: Option<Current>, clock: Clock) -> Session {
+        let now = Instant::now();
+        let mut session = Session {
             current,
-            clock: SuppliedClock::new(elapsed),
+            clock,
+            now,
+            published: now,
             clients: BTreeMap::new(),
             controller: None,
             number: 0,
             warnings: Vec::new(),
             quit: false,
+        };
+        if let Some(current) = &session.current {
+            session.clock.reset(current.game.elapsed());
+        }
+        session.sync_clock();
+        session
+    }
+
+    /// Runs the clock exactly while a game is being played.
+    fn sync_clock(&mut self) {
+        let playing = self
+            .current
+            .as_ref()
+            .is_some_and(|current| current.game.status() == Status::Playing);
+        self.clock.set_running(playing, self.now);
+    }
+
+    /// Notes the time, and publishes the state again if it has been idle.
+    fn tick(&mut self, now: Instant) {
+        self.now = now;
+        if now.saturating_duration_since(self.published) >= IDLE_PUBLISH {
+            self.publish();
         }
     }
 
     fn run(mut self, messages: &Receiver<Message>) -> Option<Current> {
         while !self.quit {
-            let Ok(message) = messages.recv() else { break };
-            self.handle(message);
+            let due = IDLE_PUBLISH.saturating_sub(self.published.elapsed());
+            match messages.recv_timeout(due) {
+                Ok(message) => {
+                    self.now = Instant::now();
+                    self.handle(message);
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            self.tick(Instant::now());
         }
         self.current.take()
     }
@@ -389,8 +430,9 @@ impl Session {
         let current = self.current.as_mut().ok_or(Refusal::NoGame)?;
         let events = current
             .game
-            .apply(action, self.clock.now())
+            .apply(action, self.clock.now(self.now))
             .map_err(translate::refusal)?;
+        self.sync_clock();
         if !events.is_empty() {
             self.publish();
         }
@@ -407,7 +449,15 @@ impl Session {
         let current = self.current.as_ref().ok_or(Refusal::NoGame)?;
         // The only thing that stops a session's game from being saved is that
         // it is paused, which hides the board.
-        let snapshot = Snapshot::take(&current.game, current.par, current.puzzle.as_deref())
+        // The snapshot records the present, not the time of the latest action.
+        let mut game = current.game.clone();
+        if game.status() == Status::Playing {
+            // Resuming while playing changes nothing but the game's latest time.
+            // A supplied clock that is behind is refused, and the game's own
+            // time stands.
+            let _ = game.apply(Action::Resume, self.clock.now(self.now));
+        }
+        let snapshot = Snapshot::take(&game, current.par, current.puzzle.as_deref())
             .map_err(|_| Refusal::BoardHidden)?;
         Ok(Some(Payload::Snapshot(snapshot.to_string())))
     }
@@ -426,7 +476,15 @@ impl Session {
         update.status = translate::status(game.status());
         update.board = (game.status() != Status::Paused).then(|| translate::board(game));
         update.moves = Some(game.moves());
-        update.elapsed_ms = Some(game.elapsed().as_millis());
+        // A won game's time is final. Otherwise the clock may be past the
+        // latest action.
+        let elapsed = if game.status() == Status::Won {
+            game.elapsed()
+        } else {
+            game.elapsed().max(self.clock.now(self.now))
+        };
+        update.elapsed_ms = Some(elapsed.as_millis());
+        update.clock_running = self.clock.is_running();
         update.level.clone_from(&current.level);
         update.par = current.par;
         update.puzzle.clone_from(&current.puzzle);
@@ -445,6 +503,7 @@ impl Session {
     /// Numbers a new update and offers it to every client that has greeted.
     fn publish(&mut self) {
         self.number += 1;
+        self.published = self.now;
         let update = self.view();
         for client in self.clients.values().filter(|client| client.greeted) {
             client.outbox.publish(update.clone());
@@ -465,7 +524,8 @@ impl Session {
                 expect_refused,
             } => {
                 self.clock.advance_to(at);
-                match (current.game.apply(action, self.clock.now()), expect_refused) {
+                let at = self.clock.now(self.now);
+                match (current.game.apply(action, at), expect_refused) {
                     (Ok(_), false) | (Err(_), true) => {
                         let now = current.game.elapsed();
                         self.publish();

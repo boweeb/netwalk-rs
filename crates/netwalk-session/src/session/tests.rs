@@ -80,12 +80,20 @@ impl Peer {
     }
 }
 
-fn session() -> Session {
+fn session_with(clock: Clock) -> Session {
     let start = Snapshot::parse(EXAMPLE).unwrap();
-    Session::new(Some(Current::from_snapshot(
-        start.into_game().unwrap(),
-        &start,
-    )))
+    let current = Current::from_snapshot(start.into_game().unwrap(), &start);
+    Session::new(Some(current), clock)
+}
+
+/// A real clock, whose instants the tests choose.
+fn session() -> Session {
+    session_with(Clock::real(PlayTime::ZERO))
+}
+
+/// Lets time pass, without waiting for it.
+fn wait(session: &mut Session, millis: u64) {
+    session.tick(session.now + Duration::from_millis(millis));
 }
 
 /// A session with one client in control.
@@ -348,8 +356,28 @@ fn the_snapshot_request_returns_the_text_unless_the_board_is_hidden() {
 }
 
 #[test]
+fn a_snapshot_records_the_time_at_which_it_is_taken() {
+    let (mut session, peer) = controlled();
+    wait(&mut session, 90_000);
+
+    let (reply, _) = peer.ask(&mut session, ClientMessage::Snapshot { id: 1 });
+
+    let ServerMessage::Accepted {
+        payload: Some(Payload::Snapshot(text)),
+        ..
+    } = reply
+    else {
+        panic!("expected a snapshot, got {reply:?}");
+    };
+    assert_eq!(
+        Snapshot::parse(&text).unwrap().elapsed(),
+        PlayTime::from_millis(90_000)
+    );
+}
+
+#[test]
 fn requests_without_a_game_are_refused() {
-    let mut session = Session::new(None);
+    let mut session = Session::new(None, Clock::real(PlayTime::ZERO));
     let peer = Peer::connect(&mut session, 1);
     peer.hello(&mut session);
 
@@ -464,6 +492,90 @@ fn dropping_the_session_closes_every_connection() {
     drop(session);
 
     assert!(peer.outbox.is_closed());
+}
+
+#[test]
+fn the_clock_runs_while_playing_and_stops_while_paused() {
+    let (mut session, peer) = controlled();
+    wait(&mut session, 1_500);
+    assert_eq!(session.view().elapsed_ms, Some(1_500));
+    assert!(session.view().clock_running);
+
+    let (_, update) = peer.ask(&mut session, act(1, protocol::Action::Pause));
+    let update = update.unwrap();
+    assert_eq!(
+        (update.elapsed_ms, update.clock_running),
+        (Some(1_500), false)
+    );
+    wait(&mut session, 60_000);
+    assert_eq!(session.view().elapsed_ms, Some(1_500));
+
+    peer.ask(&mut session, act(2, protocol::Action::Resume));
+    wait(&mut session, 250);
+    assert_eq!(session.view().elapsed_ms, Some(1_750));
+}
+
+#[test]
+fn the_clock_stops_at_a_win() {
+    let (mut session, peer) = controlled();
+    wait(&mut session, 1_000);
+    peer.ask(&mut session, rotate(1, 0, 0));
+    wait(&mut session, 1_000);
+    peer.ask(&mut session, rotate(2, 1, 0));
+
+    wait(&mut session, 60_000);
+
+    let update = session.view();
+    assert_eq!(update.status, View::Won);
+    assert_eq!(
+        (update.elapsed_ms, update.clock_running),
+        (Some(2_000), false)
+    );
+}
+
+#[test]
+fn losing_the_client_stops_the_clock() {
+    let (mut session, peer) = controlled();
+    wait(&mut session, 500);
+
+    session.handle(Message::Disconnect { id: peer.id });
+    wait(&mut session, 60_000);
+
+    assert_eq!(session.view().elapsed_ms, Some(500));
+    assert!(!session.view().clock_running);
+}
+
+#[test]
+fn a_supplied_clock_is_never_running() {
+    let mut session = session_with(Clock::supplied(PlayTime::ZERO));
+    let peer = Peer::connect(&mut session, 1);
+    peer.hello(&mut session);
+
+    wait(&mut session, 5_000);
+
+    assert_eq!(session.view().status, View::Playing);
+    assert!(!session.view().clock_running);
+    assert_eq!(session.view().elapsed_ms, Some(0));
+}
+
+#[test]
+fn an_idle_state_is_published_once_per_second() {
+    let (mut session, peer) = controlled();
+    let number = session.number;
+    peer.take();
+
+    wait(&mut session, 999);
+    assert_eq!(peer.take(), []);
+
+    wait(&mut session, 1);
+    assert!(matches!(
+        peer.take().as_slice(),
+        [ServerMessage::Update(update)]
+            if update.number == number + 1 && update.elapsed_ms == Some(1_000)
+    ));
+
+    wait(&mut session, 999);
+    assert_eq!(peer.take(), []);
 }
 
 /// The same path an embedded frontend takes, through the thread.
