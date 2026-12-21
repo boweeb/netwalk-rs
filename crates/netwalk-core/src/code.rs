@@ -423,7 +423,7 @@ mod tests {
         for (input, expected) in cases {
             let error = PuzzleCode::parse(input).unwrap_err();
             assert_eq!(error, expected, "{input:?}");
-            assert!(!error.to_string().is_empty());
+            assert_ne!(error.to_string(), "");
         }
     }
 

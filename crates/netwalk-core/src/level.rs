@@ -683,7 +683,7 @@ empty_cells = false
 
         let loaded = load(text);
 
-        assert!(loaded.problems.is_empty());
+        assert_eq!(loaded.problems, []);
         let rules = loaded.levels[0].rules();
         assert_eq!((rules.width(), rules.height()), (12, 12));
         assert!(rules.wraps() && !rules.four_way_tiles() && rules.unique());
@@ -726,7 +726,7 @@ empty_cells = false
 
         let loaded = load(&text);
 
-        assert!(loaded.levels.is_empty());
+        assert_eq!(loaded.levels, []);
         assert_eq!(
             loaded.problems[0].kind,
             ProblemKind::UnknownKey("wrapp".into())
