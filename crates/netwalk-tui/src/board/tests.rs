@@ -215,6 +215,10 @@ fn a_board_that_does_not_fit_shows_a_window_that_follows_a_cell() {
     assert_eq!(moved.revealing((1, 0)), (1, 0));
     // An offset past the end is brought back.
     assert_eq!(Viewport::new(&view, space, None, (9, 9)).offset, (2, 2));
+
+    assert_eq!(moved.cell_at(Position::new(0, 0)), Some((2, 2)));
+    assert_eq!(moved.cell_at(Position::new(8, 1)), Some((4, 3)));
+    assert_eq!(moved.cell_at(Position::new(9, 0)), None);
 }
 
 #[test]
@@ -240,4 +244,17 @@ fn cells_are_read_from_the_three_layers() {
     assert_eq!(locked.mark, Mark::Locked);
     assert_eq!(piece(&view, (4, 0)).sides, 0);
     assert_eq!(piece(&view, (9, 9)).sides, 0);
+}
+
+#[test]
+fn an_edge_cell_of_a_wrapping_board_has_counterparts() {
+    let mut view = board();
+
+    assert_eq!(counterparts(&view, (0, 0)), [(4, 0), (0, 3)]);
+    assert_eq!(counterparts(&view, (4, 2)), [(0, 2)]);
+    assert_eq!(counterparts(&view, (2, 3)), [(2, 0)]);
+    assert_eq!(counterparts(&view, (2, 2)), []);
+
+    view.wrap = false;
+    assert_eq!(counterparts(&view, (0, 0)), []);
 }

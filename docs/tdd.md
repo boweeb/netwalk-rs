@@ -442,7 +442,9 @@ The first frontend runs in the terminal. It needs no graphics library, works ove
 - **Mouse and keyboard are both complete.** See [Controls](#controls).
 - **It redraws only when something changes**, except while win pulses are animating. The visible clock counts as a change. When an update says that the clock is running, the frontend advances the display itself, because updates alone would make it appear to skip seconds.
 - **High scores and results have their own screens.** Warnings appear in the status line until dismissed.
-- **The terminal is always restored**, including after a panic.
+- **The terminal is always restored**, including after a panic. A panic on the drawing thread restores it at once. A panic on another thread, such as the session's, is held and printed after the frontend has given the screen back.
+- **A lost connection is opened again once.** A connection that closes before its welcome means that the session has ended, and the frontend exits.
+- **Logging never stops the game.** If the log file cannot be opened, nothing is logged and the status line says so.
 
 The frontend also has one inbox and one loop. The inbox is a small bounded channel that two threads feed: one forwards key and mouse events, and the other forwards messages from the client's `Outbox`. When the channel is full, only the forwarding threads wait, and the `Outbox` goes on replacing old updates with new ones.
 
@@ -461,6 +463,8 @@ These are a starting point, defined in one table in the code.
 | Undo, pause, switch size, new game, help, quit | `u`, `p`, `z`, `n`, `?`, `q` | Footer buttons |
 | Save a snapshot, turn recording on or off, high scores | `s`, `r`, `H` | Footer buttons |
 | Cancel generation, dismiss a warning, close a screen | Escape | On-screen button |
+
+On a wrapping board the keyboard moves the selection across the edges. Ctrl-C quits like `q`. The status line answers a refused request until the next command, and then returns to the oldest warning not yet dismissed.
 
 After a win, selecting a piece with a click, Space, or Enter launches another pulse.
 

@@ -13,6 +13,7 @@ mod board;
 mod controls;
 mod inbox;
 mod logging;
+mod status;
 mod terminal;
 mod theme;
 mod view;
@@ -42,11 +43,16 @@ impl fmt::Debug for Connection {
     }
 }
 
+/// Keeps snapshot text the player asked to save, and says where it went.
+pub type SaveSnapshot = Box<dyn FnMut(&str) -> io::Result<PathBuf>>;
+
 /// What the host gives the frontend.
 pub struct Options {
     /// Opens a connection to the session. It is called again when a
     /// connection is lost.
     pub connect: Box<dyn FnMut() -> Connection>,
+    /// Called when the player saves a snapshot.
+    pub save_snapshot: SaveSnapshot,
     /// Where to write `netwalk.log`. Nothing is logged without it, because
     /// standard error would corrupt the display.
     pub log_dir: Option<PathBuf>,
@@ -115,6 +121,7 @@ impl From<io::Error> for Error {
 pub fn run(options: Options) -> Result<Exit, Error> {
     let Options {
         mut connect,
+        mut save_snapshot,
         log_dir,
     } = options;
     let colorterm = std::env::var("COLORTERM").ok();
@@ -126,7 +133,7 @@ pub fn run(options: Options) -> Result<Exit, Error> {
         app.notice(format!("not logging: {error}"));
     }
     let mut screen = Screen::open()?;
-    let outcome = play(&mut app, &mut screen, &mut connect);
+    let outcome = play(&mut app, &mut screen, &mut connect, &mut save_snapshot);
     screen.close();
     if let Err(error) = &outcome {
         tracing::error!("{error}");
@@ -139,6 +146,7 @@ fn play(
     app: &mut App,
     screen: &mut Screen,
     connect: &mut dyn FnMut() -> Connection,
+    save_snapshot: &mut dyn FnMut(&str) -> io::Result<PathBuf>,
 ) -> Result<Exit, Error> {
     let inbox = Inbox::new()?;
     let mut connection = open(&inbox, connect)?;
@@ -166,6 +174,10 @@ fn play(
             Some(app::Action::Send(message)) => {
                 // A closed connection is reported by its receiving end.
                 let _ = (connection.send)(message);
+            }
+            Some(app::Action::Save(text)) => {
+                app.saved(save_snapshot(&text));
+                changed = true;
             }
             Some(app::Action::Reconnect) => connection = open(&inbox, connect)?,
             Some(app::Action::Exit(exit)) => return Ok(exit),

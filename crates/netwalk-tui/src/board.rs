@@ -147,6 +147,43 @@ impl Viewport {
             along(y, self.offset.1, self.shown.1),
         )
     }
+
+    /// The cell drawn at this screen position.
+    pub(crate) fn cell_at(&self, position: Position) -> Option<At> {
+        if !self.area.contains(position) {
+            return None;
+        }
+        let (across, down) = self.size.cell();
+        let along = |screen: u16, cell: u16, offset: u8| {
+            u8::try_from(screen / cell)
+                .ok()
+                .and_then(|cells| cells.checked_add(offset))
+        };
+        Some((
+            along(position.x - self.area.x, across, self.offset.0)?,
+            along(position.y - self.area.y, down, self.offset.1)?,
+        ))
+    }
+}
+
+/// The cells on the far side of a wrapping board from an edge cell: one for
+/// each edge it is on.
+pub(crate) fn counterparts(view: &BoardView, (x, y): At) -> Vec<At> {
+    if !view.wrap {
+        return Vec::new();
+    }
+    let (width, height) = dimensions(view);
+    let opposite = |at: u8, length: u8| {
+        let last = length.saturating_sub(1);
+        match at {
+            0 => Some(last),
+            at if at == last => Some(0),
+            _ => None,
+        }
+    };
+    let across = opposite(x, width).map(|x| (x, y));
+    let down = opposite(y, height).map(|y| (x, y));
+    across.into_iter().chain(down).collect()
 }
 
 /// What to brighten.

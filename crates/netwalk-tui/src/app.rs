@@ -6,20 +6,28 @@
 use crate::Exit;
 use crate::board::{self, At, Size, Viewport};
 use crate::controls::{self, Command, Direction};
+use crate::status;
 use crate::theme::Theme;
 use crate::view;
 use netwalk_protocol::{
-    BoardView, Cell, ClientMessage, PROTOCOL_VERSION, Rejection, Role, ServerMessage, Status,
-    Update,
+    Action as Move, BoardView, Cell, ClientMessage, Mark, PROTOCOL_VERSION, Payload, Rejection,
+    Role, ServerMessage, Status, Turn, Update,
 };
-use ratatui::crossterm::event::{Event, KeyEventKind};
-use ratatui::layout::Rect;
+use ratatui::crossterm::event::{
+    Event, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::{Position, Rect};
+use std::collections::BTreeSet;
+use std::io;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// Something the loop must do.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Send(ClientMessage),
+    /// Keep this snapshot text.
+    Save(String),
     Reconnect,
     Exit(Exit),
     Reject(Rejection),
@@ -84,6 +92,8 @@ pub(crate) struct App {
     shown_seconds: Option<u64>,
     /// Something of the frontend's own to tell the player.
     notice: Option<String>,
+    /// Warnings the player has dismissed, while the session still has them.
+    dismissed: BTreeSet<String>,
     /// The session has welcomed the present connection.
     welcomed: bool,
     /// The identifier of the latest request.
@@ -139,11 +149,162 @@ impl App {
     }
 
     fn run(&mut self, command: Command) -> Effect {
+        // A new command makes the answer to the last one stale.
+        let stale = command != Command::Escape
+            && !matches!(command, Command::Select(_) | Command::Scroll(_))
+            && self.notice.take().is_some();
+        let mut effect = self.perform(command);
+        effect.redraw |= stale;
+        effect
+    }
+
+    /// Only sends what the player asked for. The session decides whether it
+    /// is allowed.
+    fn perform(&mut self, command: Command) -> Effect {
+        let (x, y) = self.cursor.selected;
+        let rotate = |turn| Move::Rotate { x, y, turn };
+        let mark = |mark| Move::Mark { x, y, mark };
+        let marked = self.selected_mark();
         match command {
             Command::Select(direction) => self.step(direction),
+            Command::Scroll(direction) => self.scroll(direction),
+            Command::RotateLeft => self.act(rotate(Turn::Left)),
+            Command::RotateRight => self.act(rotate(Turn::Right)),
+            Command::ToggleLock => self.act(mark(if marked == Mark::Locked {
+                Mark::None
+            } else {
+                Mark::Locked
+            })),
+            Command::ToggleTentative => self.act(mark(if marked == Mark::Tentative {
+                Mark::None
+            } else {
+                Mark::Tentative
+            })),
+            Command::CycleMark => self.act(mark(match marked {
+                Mark::None => Mark::Tentative,
+                Mark::Tentative => Mark::Locked,
+                Mark::Locked => Mark::None,
+            })),
+            Command::LockTentative => self.act(Move::LockTentative),
+            Command::ClearTentative => self.act(Move::ClearTentative),
+            Command::ClearMarks => self.act(Move::ClearMarks),
+            Command::Undo => self.act(Move::Undo),
+            Command::Pause if self.status() == Status::Paused => self.act(Move::Resume),
+            Command::Pause => self.act(Move::Pause),
             Command::SwitchSize => self.switch_size(),
+            Command::Snapshot => self.request(|id| ClientMessage::Snapshot { id }),
+            Command::Record => {
+                let on = !self.update().is_some_and(|update| update.recording);
+                self.request(|id| ClientMessage::Recording { id, on })
+            }
+            Command::Escape => self.escape(),
             Command::Quit => self.quit(),
         }
+    }
+
+    fn request(&mut self, message: impl FnOnce(u64) -> ClientMessage) -> Effect {
+        let id = self.next_id();
+        Effect::action(Action::Send(message(id)))
+    }
+
+    fn act(&mut self, action: Move) -> Effect {
+        self.request(|id| ClientMessage::Action { id, action })
+    }
+
+    fn escape(&mut self) -> Effect {
+        if self.status() == Status::Generating {
+            return self.request(|id| ClientMessage::Cancel { id });
+        }
+        if self.notice.take().is_some() {
+            return Effect::REDRAW;
+        }
+        match self.warning().map(str::to_string) {
+            Some(warning) => {
+                self.dismissed.insert(warning);
+                Effect::REDRAW
+            }
+            None => Effect::NONE,
+        }
+    }
+
+    fn selected_mark(&self) -> Mark {
+        self.update()
+            .and_then(|update| update.board.as_ref())
+            .map_or(Mark::None, |view| {
+                board::piece(view, self.cursor.selected).mark
+            })
+    }
+
+    /// Moves the view by one cell, leaving the selection where it is.
+    fn scroll(&mut self, direction: Direction) -> Effect {
+        let Some(viewport) = self.viewport(self.area) else {
+            return Effect::NONE;
+        };
+        let (x, y) = viewport.offset;
+        let offset = match direction {
+            Direction::Up => (x, y.saturating_sub(1)),
+            Direction::Down => (x, y.saturating_add(1)),
+            Direction::Left => (x.saturating_sub(1), y),
+            Direction::Right => (x.saturating_add(1), y),
+        };
+        self.cursor.offset = offset;
+        // The viewport stops the offset at the far edge.
+        if let Some(moved) = self.viewport(self.area) {
+            self.cursor.offset = moved.offset;
+        }
+        Effect {
+            redraw: self.cursor.offset != viewport.offset,
+            action: None,
+        }
+    }
+
+    /// Selects the cell under the mouse, and says whether there is one.
+    fn point(&mut self, position: Position) -> (bool, bool) {
+        let at = self
+            .viewport(self.area)
+            .and_then(|viewport| viewport.cell_at(position));
+        match at {
+            Some(at) => (true, std::mem::replace(&mut self.cursor.selected, at) != at),
+            None => (false, false),
+        }
+    }
+
+    fn mouse(&mut self, mouse: MouseEvent) -> Effect {
+        let position = Position::new(mouse.column, mouse.row);
+        let sideways = mouse.modifiers.contains(KeyModifiers::SHIFT);
+        let wheel = |plain, shifted| Command::Scroll(if sideways { shifted } else { plain });
+        let click = match mouse.kind {
+            MouseEventKind::Moved | MouseEventKind::Drag(_) => {
+                return Effect {
+                    redraw: self.point(position).1,
+                    action: None,
+                };
+            }
+            MouseEventKind::ScrollUp => return self.run(wheel(Direction::Up, Direction::Left)),
+            MouseEventKind::ScrollDown => {
+                return self.run(wheel(Direction::Down, Direction::Right));
+            }
+            MouseEventKind::ScrollLeft => return self.run(Command::Scroll(Direction::Left)),
+            MouseEventKind::ScrollRight => return self.run(Command::Scroll(Direction::Right)),
+            MouseEventKind::Down(button) => button,
+            MouseEventKind::Up(_) => return Effect::NONE,
+        };
+        if click == MouseButton::Left
+            && let Some(command) = view::button_at(self, self.area, position)
+        {
+            return self.run(command);
+        }
+        let (on_cell, moved) = self.point(position);
+        if !on_cell {
+            return Effect::NONE;
+        }
+        let mut effect = self.run(match click {
+            MouseButton::Left => Command::RotateLeft,
+            MouseButton::Right => Command::RotateRight,
+            MouseButton::Middle => Command::CycleMark,
+        });
+        effect.redraw |= moved;
+        effect
     }
 
     /// Moves the selection one cell. A wrapping board has no edge to stop at.
@@ -190,8 +351,30 @@ impl App {
         self.update.as_ref().map(|(update, _)| update)
     }
 
-    pub(crate) fn message(&self) -> Option<&str> {
-        self.notice.as_deref()
+    /// The first warning the player has not dismissed.
+    fn warning(&self) -> Option<&str> {
+        self.update()?
+            .warnings
+            .iter()
+            .map(String::as_str)
+            .find(|warning| !self.dismissed.contains(*warning))
+    }
+
+    /// What the message line says. An answer to the player comes first, then
+    /// the warnings, one at a time.
+    pub(crate) fn message(&self) -> Option<String> {
+        match &self.notice {
+            Some(notice) => Some(notice.clone()),
+            None => self.warning().map(|warning| format!("! {warning}")),
+        }
+    }
+
+    /// Says how keeping a snapshot went.
+    pub(crate) fn saved(&mut self, result: io::Result<PathBuf>) {
+        match result {
+            Ok(path) => self.notice = Some(format!("saved {}", path.display())),
+            Err(error) => self.notice(format!("snapshot not saved: {error}")),
+        }
     }
 
     pub(crate) fn notice(&mut self, text: String) {
@@ -249,6 +432,7 @@ impl App {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 controls::command(*key).map_or(Effect::NONE, |command| self.run(command))
             }
+            Event::Mouse(mouse) => self.mouse(*mouse),
             Event::Resize(width, height) => {
                 self.resize(*width, *height);
                 Effect::REDRAW
@@ -277,12 +461,19 @@ impl App {
             ServerMessage::Accepted { id, .. } if self.quitting == Some(id) => {
                 Effect::action(Action::Exit(Exit::Quit))
             }
+            ServerMessage::Accepted {
+                payload: Some(Payload::Snapshot(text)),
+                ..
+            } => Effect::action(Action::Save(text)),
             ServerMessage::Accepted { .. } => Effect::NONE,
             ServerMessage::Refused { id, refusal } => {
+                let why = status::refusal(&refusal);
                 if self.quitting == Some(id) {
                     self.quitting = None;
+                    self.notice(format!("not quitting: {why}"));
+                } else {
+                    self.notice = Some(why);
                 }
-                self.notice(format!("refused: {refusal:?}"));
                 Effect::REDRAW
             }
             ServerMessage::Update(update) => self.updated(*update, now),
@@ -300,6 +491,9 @@ impl App {
             };
             *old == unchanged
         });
+        // A warning that goes away and comes back is news again.
+        self.dismissed
+            .retain(|warning| update.warnings.contains(warning));
         let started = update.board.as_ref().and_then(|board| {
             let identity = identity(&update, board);
             (self.board.as_ref() != Some(&identity)).then_some((identity, board.server))
@@ -345,7 +539,7 @@ impl App {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
     fn key(code: KeyCode) -> Event {
         Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
@@ -513,8 +707,9 @@ pub(crate) mod tests {
     #[test]
     fn the_view_follows_the_selection_and_the_size_switches() {
         let mut app = App::default();
-        // The board gets 30 columns by 7 rows.
-        app.resize(30, 10);
+        // The board gets 30 columns by 7 rows, above the status and six rows
+        // of buttons.
+        app.resize(30, 16);
         receive(&mut app, game(20, 20, false), Instant::now());
 
         for _ in 0..15 {
@@ -527,6 +722,300 @@ pub(crate) mod tests {
         assert!(press(&mut app, KeyCode::Char('z')).redraw);
         assert_eq!(app.cursor.size, Some(Size::Full));
         assert_eq!(app.cursor.offset, (11, 15));
+    }
+
+    fn request(effect: Effect) -> ClientMessage {
+        match effect.action {
+            Some(Action::Send(message)) => message,
+            other => panic!("expected a request, not {other:?}"),
+        }
+    }
+
+    fn sent(effect: Effect) -> Move {
+        match request(effect) {
+            ClientMessage::Action { action, .. } => action,
+            other => panic!("expected an action, not {other:?}"),
+        }
+    }
+
+    /// A 3x3 wrapping game with its middle cell selected and marked this way.
+    fn marked(mark: char) -> App {
+        let mut app = App::default();
+        app.resize(80, 24);
+        let mut update = game(3, 3, true);
+        update.board.as_mut().unwrap().marks[1] = format!(".{mark}.");
+        receive(&mut app, update, Instant::now());
+        app
+    }
+
+    fn mouse(kind: MouseEventKind, column: u16, row: u16, modifiers: KeyModifiers) -> Event {
+        Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers,
+        })
+    }
+
+    /// The screen position of the middle of a cell.
+    fn over(app: &App, (x, y): At) -> (u16, u16) {
+        let area = app.viewport(app.area).unwrap().area;
+        let viewport = app.viewport(app.area).unwrap();
+        let (across, down) = match viewport.size {
+            Size::Full => (5, 3),
+            Size::Compact => (3, 1),
+        };
+        (
+            area.x + u16::from(x - viewport.offset.0) * across + across / 2,
+            area.y + u16::from(y - viewport.offset.1) * down + down / 2,
+        )
+    }
+
+    fn click(app: &mut App, button: MouseButton, at: At) -> Effect {
+        let (column, row) = over(app, at);
+        app.input(&mouse(
+            MouseEventKind::Down(button),
+            column,
+            row,
+            KeyModifiers::NONE,
+        ))
+    }
+
+    #[test]
+    fn keys_send_board_actions_for_the_selected_cell() {
+        let (x, y) = (1, 1);
+        let turn = |turn| Move::Rotate { x, y, turn };
+        let set = |mark| Move::Mark { x, y, mark };
+        for (mark, code, action) in [
+            ('.', KeyCode::Char('a'), turn(Turn::Left)),
+            ('.', KeyCode::Char('d'), turn(Turn::Right)),
+            ('.', KeyCode::Char(' '), set(Mark::Locked)),
+            ('?', KeyCode::Char(' '), set(Mark::Locked)),
+            ('L', KeyCode::Char(' '), set(Mark::None)),
+            ('.', KeyCode::Char('t'), set(Mark::Tentative)),
+            ('?', KeyCode::Char('t'), set(Mark::None)),
+            ('.', KeyCode::Char('L'), Move::LockTentative),
+            ('.', KeyCode::Char('T'), Move::ClearTentative),
+            ('.', KeyCode::Char('X'), Move::ClearMarks),
+            ('.', KeyCode::Char('u'), Move::Undo),
+            ('.', KeyCode::Char('p'), Move::Pause),
+        ] {
+            let mut app = marked(mark);
+            assert_eq!(sent(press(&mut app, code)), action, "{code:?} on {mark}");
+        }
+    }
+
+    #[test]
+    fn pause_resumes_a_paused_game() {
+        let mut app = App::default();
+        let paused = Update {
+            status: Status::Paused,
+            ..Update::default()
+        };
+        receive(&mut app, paused, Instant::now());
+
+        assert_eq!(sent(press(&mut app, KeyCode::Char('p'))), Move::Resume);
+    }
+
+    #[test]
+    fn clicks_select_a_cell_and_act_on_it() {
+        let mut app = marked('?');
+
+        let left = sent(click(&mut app, MouseButton::Left, (2, 0)));
+        assert_eq!(
+            left,
+            Move::Rotate {
+                x: 2,
+                y: 0,
+                turn: Turn::Left
+            }
+        );
+        let right = sent(click(&mut app, MouseButton::Right, (0, 2)));
+        assert_eq!(
+            right,
+            Move::Rotate {
+                x: 0,
+                y: 2,
+                turn: Turn::Right
+            }
+        );
+        assert_eq!(app.cursor.selected, (0, 2));
+        // The middle cell is tentative, so the next step locks it.
+        let middle = sent(click(&mut app, MouseButton::Middle, (1, 1)));
+        assert_eq!(
+            middle,
+            Move::Mark {
+                x: 1,
+                y: 1,
+                mark: Mark::Locked
+            }
+        );
+    }
+
+    #[test]
+    fn pointing_selects_and_redraws_only_on_a_change() {
+        let mut app = marked('.');
+        let (column, row) = over(&app, (2, 2));
+        let moved = mouse(MouseEventKind::Moved, column, row, KeyModifiers::NONE);
+
+        assert_eq!(app.input(&moved), Effect::REDRAW);
+        assert_eq!(app.cursor.selected, (2, 2));
+        assert_eq!(app.input(&moved), Effect::NONE);
+        let outside = mouse(MouseEventKind::Moved, 0, 0, KeyModifiers::NONE);
+        assert_eq!(app.input(&outside), Effect::NONE);
+        assert_eq!(app.cursor.selected, (2, 2));
+    }
+
+    #[test]
+    fn the_wheel_scrolls_a_board_that_does_not_fit() {
+        let mut app = App::default();
+        app.resize(30, 16);
+        receive(&mut app, game(20, 20, false), Instant::now());
+        let start = app.viewport(app.area).unwrap().offset;
+        let wheel = |app: &mut App, kind, modifiers| app.input(&mouse(kind, 0, 0, modifiers));
+
+        assert!(wheel(&mut app, MouseEventKind::ScrollDown, KeyModifiers::NONE).redraw);
+        assert!(wheel(&mut app, MouseEventKind::ScrollDown, KeyModifiers::SHIFT).redraw);
+        assert_eq!(app.cursor.offset, (start.0 + 1, start.1 + 1));
+        wheel(&mut app, MouseEventKind::ScrollUp, KeyModifiers::NONE);
+        wheel(&mut app, MouseEventKind::ScrollLeft, KeyModifiers::NONE);
+        assert_eq!(app.cursor.offset, start);
+        for _ in 0..30 {
+            wheel(&mut app, MouseEventKind::ScrollRight, KeyModifiers::NONE);
+        }
+        assert_eq!(app.cursor.offset.0, 10, "it stops at the edge");
+        assert_eq!(app.cursor.selected, (1, 1));
+    }
+
+    #[test]
+    fn an_update_leaves_a_scrolled_view_where_it_is() {
+        let mut app = App::default();
+        app.resize(30, 16);
+        let now = Instant::now();
+        receive(&mut app, game(20, 20, false), now);
+        for _ in 0..5 {
+            app.input(&mouse(MouseEventKind::ScrollDown, 0, 0, KeyModifiers::NONE));
+        }
+        let scrolled = app.cursor.offset;
+        assert!(
+            scrolled.1 > app.cursor.selected.1,
+            "the selection is off screen"
+        );
+
+        receive(&mut app, game(20, 20, false), now);
+        let mut moved = game(20, 20, false);
+        moved.moves = Some(1);
+        receive(&mut app, moved, now);
+
+        assert_eq!(app.cursor.offset, scrolled);
+    }
+
+    #[test]
+    fn a_second_quit_waits_for_the_first() {
+        let mut app = App::default();
+        press(&mut app, KeyCode::Char('q'));
+
+        assert_eq!(press(&mut app, KeyCode::Char('q')), Effect::NONE);
+    }
+
+    #[test]
+    fn every_footer_button_does_what_its_key_does() {
+        let mut app = marked('.');
+        let places = view::buttons(&app, app.area);
+        let mut find = |command: Command| {
+            let (place, ..) = places.iter().find(|(_, c, _)| *c == command).unwrap();
+            app.input(&mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                place.x,
+                place.y,
+                KeyModifiers::NONE,
+            ))
+        };
+
+        assert_eq!(sent(find(Command::Undo)), Move::Undo);
+        assert_eq!(sent(find(Command::Pause)), Move::Pause);
+        assert_eq!(sent(find(Command::LockTentative)), Move::LockTentative);
+        assert_eq!(sent(find(Command::ClearTentative)), Move::ClearTentative);
+        assert_eq!(sent(find(Command::ClearMarks)), Move::ClearMarks);
+        assert!(matches!(
+            request(find(Command::Snapshot)),
+            ClientMessage::Snapshot { .. }
+        ));
+        assert!(matches!(
+            request(find(Command::Record)),
+            ClientMessage::Recording { on: true, .. }
+        ));
+        assert!(matches!(
+            request(find(Command::Quit)),
+            ClientMessage::Quit { discard: false, .. }
+        ));
+        assert!(find(Command::SwitchSize).redraw);
+        assert_eq!(app.cursor.size, Some(Size::Compact));
+    }
+
+    #[test]
+    fn escape_cancels_a_generation() {
+        let mut app = App::default();
+        let generating = Update {
+            status: Status::Generating,
+            ..Update::default()
+        };
+        receive(&mut app, generating, Instant::now());
+
+        assert!(matches!(
+            request(press(&mut app, KeyCode::Esc)),
+            ClientMessage::Cancel { .. }
+        ));
+    }
+
+    #[test]
+    fn answers_and_warnings_show_until_dismissed() {
+        let mut app = marked('.');
+        let warned = |warnings: &[&str]| Update {
+            warnings: warnings.iter().map(ToString::to_string).collect(),
+            ..game(3, 3, true)
+        };
+        let now = Instant::now();
+        receive(&mut app, warned(&["one", "two"]), now);
+        assert_eq!(app.message().as_deref(), Some("! one"));
+
+        let refused = ServerMessage::Refused {
+            id: 9,
+            refusal: netwalk_protocol::Refusal::Locked { x: 1, y: 1 },
+        };
+        app.server(refused, now);
+        assert_eq!(app.message().as_deref(), Some("that piece is locked"));
+        assert!(press(&mut app, KeyCode::Esc).redraw);
+        assert_eq!(app.message().as_deref(), Some("! one"));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.message().as_deref(), Some("! two"));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.message(), None);
+
+        receive(&mut app, warned(&["two"]), now);
+        receive(&mut app, warned(&["one", "two"]), now);
+        assert_eq!(app.message().as_deref(), Some("! one"), "it came back");
+    }
+
+    #[test]
+    fn a_snapshot_reply_is_kept_and_reported() {
+        let mut app = App::default();
+        let reply = ServerMessage::Accepted {
+            id: 1,
+            update: 1,
+            payload: Some(Payload::Snapshot("text".to_string())),
+        };
+
+        let effect = app.server(reply, Instant::now());
+        assert_eq!(effect.action, Some(Action::Save("text".to_string())));
+
+        app.saved(Ok(PathBuf::from("/x/y.snapshot")));
+        assert_eq!(app.message().as_deref(), Some("saved /x/y.snapshot"));
+        app.saved(Err(io::Error::other("disk full")));
+        assert_eq!(
+            app.message().as_deref(),
+            Some("snapshot not saved: disk full")
+        );
     }
 
     #[test]
