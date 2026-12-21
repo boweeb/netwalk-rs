@@ -401,7 +401,9 @@ Locations follow the XDG conventions on both Linux and macOS:
 - **Only one session may use the suspended slot.** The first takes its lock and holds it. Later ones can play, but warn at startup that they cannot restore or suspend a game.
 - **Recordings are written one whole line at a time** as actions happen. The session applies an action, then writes its line straight to the file with no buffering that outlives the call, before it handles the next message. The write is the commit point: a program crash loses at most the one action that was being applied, and a recording that ends in a partial line is read up to the last whole line. A power failure could lose the last few lines, because the file is not synced after every action. Only actions that change the game are written, because refused attempts and no-ops leave the game as it was. Turning recording on partway through a game first writes the starting position and every action so far. If writing fails, recording stops with a warning and the game continues.
 
-Command-line options override the settings file, which overrides the defaults.
+Command-line options override the settings file, which overrides the defaults. The file has two keys: `player`, a name of 1 to 32 printable characters that defaults to the login name, and `record`, which defaults to `false`. Unknown keys are errors. A missing file means the defaults.
+
+A lock file has the data file's name with `.lock` appended. A replaced file is readable by its owner only.
 
 ### Custom Levels
 

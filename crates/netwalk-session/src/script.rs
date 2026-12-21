@@ -2,10 +2,10 @@
 //!
 //! The core only reads and writes text. Finding the files is done here.
 
+use crate::storage::{self, ReadError};
 use netwalk_core::{CodeGenerateError, Limits, ParseError, Replay, ReplayError, Snapshot, Start};
 use std::fmt;
-use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// A script ready to play: the replay and its starting position.
@@ -103,21 +103,15 @@ fn read(path: &Path) -> Result<String, LoadError> {
 }
 
 fn read_limited(path: &Path, limit: u64) -> Result<String, LoadError> {
-    let failed = |source| LoadError::Read {
-        path: path.to_path_buf(),
-        source,
-    };
-    let mut text = String::new();
-    // One byte past the limit shows that the file is too big.
-    fs::File::open(path)
-        .and_then(|file| file.take(limit + 1).read_to_string(&mut text))
-        .map_err(failed)?;
-    if text.len() as u64 > limit {
-        return Err(LoadError::TooLarge {
+    storage::read_limited(path, limit).map_err(|error| match error {
+        ReadError::Io(source) => LoadError::Read {
             path: path.to_path_buf(),
-        });
-    }
-    Ok(text)
+            source,
+        },
+        ReadError::TooLarge => LoadError::TooLarge {
+            path: path.to_path_buf(),
+        },
+    })
 }
 
 /// Reads a script. A snapshot file it names is found relative to the script,
