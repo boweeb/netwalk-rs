@@ -38,6 +38,9 @@ USES = re.compile(
 # Every step or job that names an action or reusable workflow.
 ANY_USES = re.compile(r"^[ \t-]*uses:[ \t]*(?P<target>[^\n]*)", re.MULTILINE)
 
+# Seconds. Far longer than any command needs, so that only a stalled one is stopped.
+TIMEOUT = 1800
+
 # The checks that .github/workflows/ci.yml runs.
 CHECKS = (
     "cargo fmt --all --check",
@@ -66,11 +69,19 @@ def run(command: str) -> str:
     """Run a command in the repository and return its combined output."""
     result = subprocess.run(
         command.split(), cwd=ROOT, check=False, text=True,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=TIMEOUT,
     )
     if result.returncode != 0:
         fail(f"`{command}` failed:\n{result.stdout}")
     return result.stdout
+
+
+def replace_file(path: Path, text: str) -> None:
+    """Write through a temporary file, so an interrupted write leaves the old one whole."""
+    temporary = path.with_name(f"{path.name}.tmp")
+    temporary.write_text(text)
+    shutil.copymode(path, temporary)
+    temporary.replace(path)
 
 
 def latest_rust() -> str:
@@ -217,7 +228,7 @@ def main() -> None:
         sys.exit(1 if stale else 0)
 
     for path, text in planned.items():
-        path.write_text(text)
+        replace_file(path, text)
         log(f"Updated {path.relative_to(ROOT)}")
 
     require_one_toolchain()
@@ -231,6 +242,8 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, AttributeError, KeyError, TypeError, ValueError) as error:
-        # Network, file, and unexpected response errors. Exit 1 means only "stale".
+    except (
+        OSError, subprocess.TimeoutExpired, AttributeError, KeyError, TypeError, ValueError,
+    ) as error:
+        # Network, file, timeout, and unexpected response errors. Exit 1 means only "stale".
         fail(f"{type(error).__name__}: {error}")
