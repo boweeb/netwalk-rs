@@ -70,7 +70,7 @@ fn valid_name(name: &str) -> bool {
 
 /// Escapes control characters, so that a file's contents cannot drive the
 /// terminal that shows an error about it.
-fn printable(text: &str) -> String {
+pub(crate) fn printable(text: &str) -> String {
     text.chars()
         .map(|c| {
             if c.is_control() {

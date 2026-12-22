@@ -3,7 +3,9 @@
 //! The core only reads and writes text. Finding the files is done here.
 
 use crate::storage::{self, ReadError};
-use netwalk_core::{CodeGenerateError, Limits, ParseError, Replay, ReplayError, Snapshot, Start};
+use netwalk_core::{
+    CodeGenerateError, Limits, ParseError, Replay, ReplayError, Snapshot, Start, Step, StepKind,
+};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -114,6 +116,27 @@ fn read_limited(path: &Path, limit: u64) -> Result<String, LoadError> {
     })
 }
 
+/// Reads a replay. A crash can leave a recording ending in part of a line,
+/// and such a recording is read up to its last whole line.
+fn parse_replay(text: &str) -> Result<Replay, ReplayError> {
+    Replay::parse(text).or_else(|error| {
+        let cut_short = !text.ends_with('\n')
+            && error.line == text.lines().count()
+            // Recordings always say their rules, and hold only actions. A
+            // handwritten script keeps its error.
+            && text.lines().any(|line| line.starts_with("rules "));
+        let whole = text.rfind('\n').and_then(|end| text.get(..=end));
+        whole
+            .filter(|_| cut_short)
+            .and_then(|whole| Replay::parse(whole).ok())
+            .filter(|replay| {
+                let is_action = |step: &Step| matches!(step.kind, StepKind::Action(_));
+                replay.steps().iter().all(is_action)
+            })
+            .ok_or(error)
+    })
+}
+
 /// Reads a script. A snapshot file it names is found relative to the script,
 /// so a script works from any directory.
 ///
@@ -121,7 +144,7 @@ fn read_limited(path: &Path, limit: u64) -> Result<String, LoadError> {
 ///
 /// Fails when a file cannot be read or is not valid. Nothing has been played.
 pub fn load_script(path: &Path) -> Result<Script, LoadError> {
-    let replay = Replay::parse(&read(path)?).map_err(|source| LoadError::Replay {
+    let replay = parse_replay(&read(path)?).map_err(|source| LoadError::Replay {
         path: path.to_path_buf(),
         source,
     })?;
@@ -159,6 +182,41 @@ mod tests {
             Err(LoadError::TooLarge { .. })
         ));
         std::fs::remove_file(&path).unwrap();
+    }
+
+    const RECORDING: &str = "replay 1\nrules 1\nstart snapshot a\n0:01.000 undo\n";
+
+    #[test]
+    fn a_recording_cut_short_is_read_to_its_last_whole_line() {
+        let whole = parse_replay(RECORDING).unwrap();
+        let line = "0:02.000 rotate 1,0 left";
+        for length in 1..line.len() {
+            let cut = format!("{RECORDING}{}", &line[..length]);
+
+            let read = parse_replay(&cut);
+
+            // Cut inside the last word, the line cannot be mistaken for another.
+            assert_eq!(read.as_ref(), Ok(&whole), "{cut:?}");
+        }
+        // Only the newline is missing, so the line is whole.
+        let complete = parse_replay(&format!("{RECORDING}{line}")).unwrap();
+        assert_eq!(complete.steps().len(), 2);
+    }
+
+    #[test]
+    fn other_mistakes_are_still_errors() {
+        for text in [
+            // A whole line, so not cut short.
+            format!("{RECORDING}0:02.000 rot\n"),
+            // Handwritten, with no rules line.
+            "replay 1\nstart snapshot a\nrot".to_string(),
+            // Not a recording, which holds only actions.
+            format!("{RECORDING}expect won\nrot"),
+            // Not the last line.
+            format!("{RECORDING}rot\nundo"),
+        ] {
+            assert!(parse_replay(&text).is_err(), "{text:?}");
+        }
     }
 
     #[test]

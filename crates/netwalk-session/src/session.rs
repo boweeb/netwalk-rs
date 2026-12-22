@@ -8,25 +8,31 @@
 use crate::client::{ClientReceiver, ClientSender, ConnectionId};
 use crate::clock::Clock;
 use crate::outbox::Outbox;
+use crate::recording::Recording;
 use crate::runner::{Failure, FailureKind};
-use crate::settings::Levels;
+use crate::scores;
+use crate::settings::{Levels, Settings};
+use crate::signals;
+use crate::storage::{Locations, utc_date};
+use crate::suspend::{Opened, Slot};
 use crate::translate;
 use netwalk_core::{
-    Action, Expectation, Game, GenerateError, Level, Limits, PlayTime, Puzzle, Score, Snapshot,
-    Status,
+    Action, Event, Expectation, Game, GenerateError, Level, Limits, Origin, PlayTime, Puzzle,
+    PuzzleCode, Score, Snapshot, Status,
 };
 use netwalk_protocol::{
     ClientMessage, GameResult, LevelRef, PROTOCOL_VERSION, Payload, Refusal, Rejection, Role,
-    ServerMessage, Update,
+    ScoreEntry, ServerMessage, Update,
 };
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How often an unchanged state is published, so that a client that missed an
 /// update soon catches up.
@@ -97,6 +103,19 @@ impl Drop for Client {
     }
 }
 
+/// What a host gives a session. The default offers the built-in levels and
+/// touches no files.
+#[derive(Clone, Debug, Default)]
+pub struct Config {
+    /// The levels on offer. Their warnings are shown to the player.
+    pub levels: Levels,
+    /// The player's settings, after any command-line options.
+    pub settings: Settings,
+    /// Where the player's files live. Without it the session never restores
+    /// or saves anything, as for playback and tests.
+    pub locations: Option<Locations>,
+}
+
 /// The game being played, with what the core does not keep about it.
 #[derive(Debug)]
 pub(crate) struct Current {
@@ -104,8 +123,14 @@ pub(crate) struct Current {
     pub(crate) par: Option<u32>,
     pub(crate) puzzle: Option<String>,
     pub(crate) level: Option<LevelRef>,
+    /// The position the game's log starts from.
+    pub(crate) start: Snapshot,
+    /// Whether it began as a puzzle, which alone can be ranked.
+    pub(crate) origin: Origin,
     /// The board was solved before anyone played it, so it earns no score.
     pub(crate) solved_on_load: bool,
+    /// The place its score took in the level's table.
+    pub(crate) rank: Option<u32>,
 }
 
 impl Current {
@@ -113,11 +138,22 @@ impl Current {
     pub(crate) fn from_snapshot(game: Game, start: &Snapshot) -> Current {
         Current {
             solved_on_load: game.status() == Status::Won,
+            rank: None,
             game,
             par: start.par(),
             puzzle: start.puzzle().map(str::to_string),
             level: None,
+            start: start.clone(),
+            origin: Origin::Snapshot,
         }
+    }
+
+    fn is_unfinished(&self) -> bool {
+        self.game.status() != Status::Won
+    }
+
+    fn score(&self) -> Option<Score> {
+        Score::calculate(&self.game, self.par).filter(|_| !self.solved_on_load)
     }
 }
 
@@ -136,7 +172,30 @@ struct Session {
     /// The number of the latest update.
     number: u64,
     levels: Vec<Level>,
+    /// What was wrong with the levels the host supplied.
     warnings: Vec<String>,
+    /// The hold on the suspended game.
+    slot: Slot,
+    /// What is wrong with the suspended game, if anything.
+    slot_warning: Option<String>,
+    /// The high score file. Playback and test sessions have none.
+    scores: Option<PathBuf>,
+    /// Why the high scores cannot be read, if they cannot.
+    scores_warning: Option<String>,
+    /// Why the latest score was not written, if the file can still be read.
+    unwritten_warning: Option<String>,
+    /// The name high scores are recorded under.
+    player: String,
+    /// Where recordings go. Playback and test sessions have nowhere.
+    recordings: Option<PathBuf>,
+    /// Whether games are to be recorded.
+    record: bool,
+    /// The file of the game being played, while it is recorded.
+    recording: Option<Recording>,
+    /// Why recording stopped, if it did.
+    recording_warning: Option<String>,
+    /// Why the game could not be saved when the session was told to stop.
+    unsaved: Option<String>,
     /// The limits that define the generator, except in tests.
     limits: Limits,
     /// Where the seed of a new puzzle comes from.
@@ -154,7 +213,7 @@ struct Session {
 pub struct SessionHandle {
     inbox: Sender<Message>,
     /// `None` once joined.
-    thread: Option<JoinHandle<Option<Current>>>,
+    thread: Option<JoinHandle<Ended>>,
     connections: AtomicU64,
 }
 
@@ -170,21 +229,48 @@ impl fmt::Display for SessionLost {
 
 impl std::error::Error for SessionLost {}
 
-/// Starts a session with no game, offering these levels. Their warnings are
-/// shown to the player.
+/// What the session thread hands back.
+#[derive(Debug)]
+struct Ended {
+    current: Option<Current>,
+    unsaved: Option<String>,
+}
+
+/// How a session that was asked to stop can have failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShutdownError {
+    /// The session thread stopped unexpectedly. That is a bug.
+    Lost,
+    /// There was an unfinished game, and it could not be saved.
+    NotSaved(String),
+}
+
+impl fmt::Display for ShutdownError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ShutdownError::Lost => write!(f, "{SessionLost}"),
+            ShutdownError::NotSaved(why) => write!(f, "the game was not saved: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for ShutdownError {}
+
+/// Starts a session. It restores the suspended game, paused, when it can hold
+/// the slot, and has no game otherwise.
 ///
 /// # Errors
 ///
 /// Fails when the system cannot start a thread.
-pub fn start(levels: Levels) -> io::Result<SessionHandle> {
-    SessionHandle::spawn(None, Clock::real(PlayTime::ZERO), levels)
+pub fn start(config: Config) -> io::Result<SessionHandle> {
+    SessionHandle::spawn(None, Clock::real(PlayTime::ZERO), config)
 }
 
 impl SessionHandle {
     /// Starts the thread, which owns the game from now on.
-    fn spawn(current: Option<Current>, clock: Clock, levels: Levels) -> io::Result<SessionHandle> {
+    fn spawn(current: Option<Current>, clock: Clock, config: Config) -> io::Result<SessionHandle> {
         let (inbox, messages) = mpsc::channel();
-        let session = Session::new(current, clock, levels, inbox.clone());
+        let session = Session::new(current, clock, config, inbox.clone());
         let thread = thread::Builder::new()
             .name("session".to_string())
             .spawn(move || session.run(&messages))?;
@@ -199,7 +285,7 @@ impl SessionHandle {
     pub(crate) fn playback(game: Game, start: &Snapshot) -> io::Result<SessionHandle> {
         let clock = Clock::supplied(game.elapsed());
         let current = Current::from_snapshot(game, start);
-        SessionHandle::spawn(Some(current), clock, Levels::default())
+        SessionHandle::spawn(Some(current), clock, Config::default())
     }
 
     /// Opens a connection. The client's first message must be its greeting.
@@ -227,6 +313,18 @@ impl SessionHandle {
         (sender, receiver)
     }
 
+    /// Makes a terminal hangup, interrupt, or termination signal shut the
+    /// session down as [`SessionHandle::shutdown`] does. Clients see their
+    /// connections close, and the host then calls `shutdown` to learn whether
+    /// the game was saved.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the signals cannot be watched.
+    pub fn shut_down_on_signals(&self) -> io::Result<()> {
+        signals::watch(&signals::TERMINATION, self.inbox.clone())
+    }
+
     /// Plays one step and waits for the session's verdict.
     pub(crate) fn play(
         &self,
@@ -242,20 +340,27 @@ impl SessionHandle {
 
     /// Stops the session and returns the game as it ended.
     pub(crate) fn finish(self) -> Result<Game, SessionLost> {
-        self.join()?.map(|current| current.game).ok_or(SessionLost)
+        let ended = self.join()?;
+        ended.current.map(|current| current.game).ok_or(SessionLost)
     }
 
-    /// Stops the session and waits for its thread. Dropping the handle also
-    /// stops it, without waiting or saying how it went.
+    /// Stops the session, which suspends an unfinished game, and waits for its
+    /// thread. Dropping the handle also stops it, without waiting or saying
+    /// how it went.
     ///
     /// # Errors
     ///
-    /// Fails when the session thread panicked, at any time.
-    pub fn shutdown(self) -> Result<(), SessionLost> {
-        self.join().map(|_| ())
+    /// Fails when the session thread panicked, at any time, or when the game
+    /// could not be saved.
+    pub fn shutdown(self) -> Result<(), ShutdownError> {
+        let ended = self.join().map_err(|_| ShutdownError::Lost)?;
+        match ended.unsaved {
+            Some(why) => Err(ShutdownError::NotSaved(why)),
+            None => Ok(()),
+        }
     }
 
-    fn join(mut self) -> Result<Option<Current>, SessionLost> {
+    fn join(mut self) -> Result<Ended, SessionLost> {
         // The thread may already be gone, and joining reports that.
         let _ = self.inbox.send(Message::Shutdown);
         let thread = self.thread.take().ok_or(SessionLost)?;
@@ -275,10 +380,27 @@ impl Session {
     fn new(
         current: Option<Current>,
         clock: Clock,
-        levels: Levels,
+        config: Config,
         inbox: Sender<Message>,
     ) -> Session {
         let now = Instant::now();
+        let Config {
+            levels,
+            settings,
+            locations,
+        } = config;
+        let scores = locations.as_ref().map(Locations::scores_file);
+        let recordings = locations.as_ref().map(Locations::recordings_dir);
+        let opened = match locations {
+            Some(locations) => Slot::open(locations.suspended_file(), &levels.levels),
+            None => Opened {
+                slot: Slot::Absent,
+                game: None,
+                warning: None,
+            },
+        };
+        // A session that was given a game keeps it.
+        let current = current.or(opened.game);
         let mut session = Session {
             current,
             clock,
@@ -289,6 +411,17 @@ impl Session {
             number: 0,
             levels: levels.levels,
             warnings: levels.warnings,
+            slot: opened.slot,
+            slot_warning: opened.warning,
+            unsaved: None,
+            scores,
+            scores_warning: None,
+            unwritten_warning: None,
+            player: settings.player,
+            record: settings.record && recordings.is_some(),
+            recordings,
+            recording: None,
+            recording_warning: None,
             limits: Limits::CURRENT,
             seed: start::random_seed,
             generating: None,
@@ -300,7 +433,151 @@ impl Session {
             session.clock.reset(current.game.elapsed());
         }
         session.sync_clock();
+        // A failure is left as a warning, which the player sees on connecting.
+        let _ = session.begin_recording();
+        if let Some(path) = &session.scores {
+            let checked = scores::check(path);
+            session.note_scores(checked);
+        }
         session
+    }
+
+    /// Starts a file for the current game, when games are to be recorded.
+    fn begin_recording(&mut self) -> Result<(), String> {
+        self.recording = None;
+        let (true, Some(directory), Some(current)) = (self.record, &self.recordings, &self.current)
+        else {
+            return Ok(());
+        };
+        match Recording::begin(directory, current, SystemTime::now()) {
+            Ok(recording) => {
+                self.recording = Some(recording);
+                Ok(())
+            }
+            Err(error) => Err(self.stop_recording(&error)),
+        }
+    }
+
+    /// Writes what the latest action added to the game.
+    fn record_actions(&mut self) {
+        let (Some(recording), Some(current)) = (&mut self.recording, &self.current) else {
+            return;
+        };
+        if let Err(error) = recording.append(current.game.log()) {
+            self.stop_recording(&error);
+        }
+    }
+
+    /// Gives up on recording after a failure, and says so. The game goes on.
+    fn stop_recording(&mut self, error: &io::Error) -> String {
+        self.record = false;
+        self.recording = None;
+        let warning = format!("recording stopped: {error}");
+        self.recording_warning = Some(warning.clone());
+        warning
+    }
+
+    fn set_recording(&mut self, on: bool) -> Result<Option<Payload>, Refusal> {
+        if self.recordings.is_none() {
+            return Err(Refusal::Unsupported);
+        }
+        if on == self.record {
+            return Ok(None);
+        }
+        self.record = on;
+        self.recording_warning = None;
+        let begun = self.begin_recording();
+        self.publish();
+        match begun {
+            Ok(()) => Ok(None),
+            Err(message) => Err(Refusal::Failed { message }),
+        }
+    }
+
+    /// Keeps the warning about an unreadable file up to date with the latest
+    /// attempt to read it.
+    fn note_scores<T>(&mut self, result: Result<T, String>) -> Option<T> {
+        match result {
+            Ok(value) => {
+                self.scores_warning = None;
+                Some(value)
+            }
+            Err(why) => {
+                self.scores_warning = Some(not_saved(&why));
+                None
+            }
+        }
+    }
+
+    /// Enters a game just won in its level's table, when it may be ranked.
+    fn rank(&mut self) {
+        let (Some(path), Some(current)) = (&self.scores, &self.current) else {
+            return;
+        };
+        // A snapshot can be edited, so only a puzzle is ranked.
+        if current.origin != Origin::Puzzle {
+            return;
+        }
+        let (Some(level), Some(par), Some(score), Some(puzzle)) = (
+            &current.level,
+            current.par,
+            current.score(),
+            &current.puzzle,
+        ) else {
+            return;
+        };
+        // The code carries the rules the puzzle was made with.
+        let Ok(code) = PuzzleCode::parse(puzzle) else {
+            return;
+        };
+        let entry = ScoreEntry {
+            name: self.player.clone(),
+            score: score.score,
+            time_ms: current.game.elapsed().as_millis(),
+            moves: current.game.moves(),
+            par,
+            puzzle: puzzle.clone(),
+            date: utc_date(SystemTime::now()),
+        };
+        let rank = match scores::record(path, &level.id, code.rules().packed(), entry) {
+            Ok(rank) => {
+                self.scores_warning = None;
+                self.unwritten_warning = None;
+                Some(rank)
+            }
+            // Reading does not show that writing works again, so a failed
+            // write has a warning that only a later write removes.
+            Err(why) => {
+                if scores::check(path).is_ok() {
+                    self.unwritten_warning = Some(not_saved(&why));
+                } else {
+                    self.scores_warning = Some(not_saved(&why));
+                }
+                None
+            }
+        };
+        if let Some(current) = &mut self.current {
+            current.rank = rank;
+        }
+    }
+
+    /// The table of a level as it is defined now.
+    fn high_scores(&mut self, id: &str) -> Result<Option<Payload>, Refusal> {
+        let path = self.scores.as_ref().ok_or(Refusal::Unsupported)?;
+        let rules = self.level(id)?.rules().packed();
+        let read = scores::read(path, id, rules);
+        let warned = self.scores_warning.clone();
+        let failed = read.as_ref().err().cloned();
+        let entries = self.note_scores(read);
+        if self.scores_warning != warned {
+            self.publish();
+        }
+        match entries {
+            Some(entries) => Ok(Some(Payload::Scores(entries))),
+            None => Err(Refusal::Failed {
+                message: failed.unwrap_or_default(),
+            }),
+        }
     }
 
     /// Runs the clock exactly while a game is being played.
@@ -320,7 +597,34 @@ impl Session {
         }
     }
 
-    fn run(mut self, messages: &Receiver<Message>) -> Option<Current> {
+    /// The play time now. A won game's is final. Otherwise the clock may be
+    /// past the latest action.
+    fn play_time(&self, game: &Game) -> PlayTime {
+        if game.status() == Status::Won {
+            game.elapsed()
+        } else {
+            game.elapsed().max(self.clock.now(self.now))
+        }
+    }
+
+    /// Saves an unfinished game to the suspended slot.
+    fn suspend(&self) -> Result<(), String> {
+        match &self.current {
+            Some(current) if current.is_unfinished() => {
+                self.slot.save(current, self.play_time(&current.game))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Forgets the saved game, which the one being played has outlived.
+    fn clear_slot(&mut self) {
+        if let Err(why) = self.slot.clear() {
+            self.slot_warning = Some(why);
+        }
+    }
+
+    fn run(mut self, messages: &Receiver<Message>) -> Ended {
         while !self.quit {
             let due = IDLE_PUBLISH.saturating_sub(self.published.elapsed());
             match messages.recv_timeout(due) {
@@ -333,7 +637,10 @@ impl Session {
             }
             self.tick(Instant::now());
         }
-        self.current.take()
+        Ended {
+            current: self.current.take(),
+            unsaved: self.unsaved.take(),
+        }
     }
 
     fn handle(&mut self, message: Message) {
@@ -349,7 +656,12 @@ impl Session {
             Message::Client { id, message } => self.client(id, message),
             Message::Disconnect { id } => self.lose(id),
             Message::Generated { job, outcome } => self.generated(job, outcome),
-            Message::Shutdown => self.quit = true,
+            Message::Shutdown => {
+                // Saved first, so that a generation changes nothing.
+                self.unsaved = self.suspend().err();
+                self.abandon();
+                self.quit = true;
+            }
         }
     }
 
@@ -452,14 +764,9 @@ impl Session {
                 (id, Ok(Some(Payload::Levels(levels))))
             }
             ClientMessage::Snapshot { id } => (id, self.snapshot()),
-            ClientMessage::Quit { id, discard: _ } => {
-                self.abandon();
-                self.quit = true;
-                (id, Ok(None))
-            }
-            ClientMessage::Scores { id, .. } | ClientMessage::Recording { id, .. } => {
-                (id, Err(Refusal::Unsupported))
-            }
+            ClientMessage::Quit { id, discard } => (id, self.leave(discard)),
+            ClientMessage::Scores { id, ref level } => (id, self.high_scores(level)),
+            ClientMessage::Recording { id, on } => (id, self.set_recording(on)),
         };
         let reply = match outcome {
             Ok(payload) => ServerMessage::Accepted {
@@ -476,14 +783,35 @@ impl Session {
         self.send(id, reply);
     }
 
+    /// Ends the session at a client's request. It saves first, so that a
+    /// refusal leaves everything as it was, a generation included.
+    fn leave(&mut self, discard: bool) -> Result<Option<Payload>, Refusal> {
+        if !discard {
+            self.suspend()
+                .map_err(|message| Refusal::Failed { message })?;
+        }
+        self.abandon();
+        self.quit = true;
+        Ok(None)
+    }
+
     /// Applies an action at the clock's time, and publishes what it changed.
-    fn apply(&mut self, action: Action) -> Result<Vec<netwalk_core::Event>, Refusal> {
+    fn apply(&mut self, action: Action) -> Result<Vec<Event>, Refusal> {
         let current = self.current.as_mut().ok_or(Refusal::NoGame)?;
         let events = current
             .game
             .apply(action, self.clock.now(self.now))
             .map_err(translate::refusal)?;
         self.sync_clock();
+        if !events.is_empty() {
+            // Before anything else, because the write is what keeps the action.
+            self.record_actions();
+        }
+        if events.contains(&Event::Won) {
+            self.clear_slot();
+            // Before publishing, so that the result carries the rank.
+            self.rank();
+        }
         if !events.is_empty() {
             self.publish();
         }
@@ -523,7 +851,16 @@ impl Session {
     fn view(&self) -> Update {
         let mut update = Update {
             number: self.number,
-            warnings: self.warnings.clone(),
+            warnings: self
+                .warnings
+                .iter()
+                .chain(&self.slot_warning)
+                .chain(&self.unwritten_warning)
+                .chain(&self.scores_warning)
+                .chain(&self.recording_warning)
+                .cloned()
+                .collect(),
+            recording: self.record,
             ..Update::default()
         };
         if self.generating.is_some() {
@@ -538,26 +875,19 @@ impl Session {
             update.board = (game.status() != Status::Paused).then(|| translate::board(game));
         }
         update.moves = Some(game.moves());
-        // A won game's time is final. Otherwise the clock may be past the
-        // latest action.
-        let elapsed = if game.status() == Status::Won {
-            game.elapsed()
-        } else {
-            game.elapsed().max(self.clock.now(self.now))
-        };
-        update.elapsed_ms = Some(elapsed.as_millis());
+        update.elapsed_ms = Some(self.play_time(game).as_millis());
         update.clock_running = self.clock.is_running();
         update.level.clone_from(&current.level);
         update.par = current.par;
         update.puzzle.clone_from(&current.puzzle);
         let won = self.generating.is_none() && game.status() == Status::Won;
         update.result = won.then(|| {
-            let score = Score::calculate(game, current.par).filter(|_| !current.solved_on_load);
+            let score = current.score();
             GameResult {
                 score: score.map(|score| score.score),
                 efficiency_thousandths: score.map(|score| score.efficiency_thousandths),
                 speed_thousandths: score.map(|score| score.speed_thousandths),
-                rank: None,
+                rank: current.rank,
             }
         });
         update
@@ -609,6 +939,10 @@ impl Session {
             snapshot: describe(current),
         })
     }
+}
+
+fn not_saved(why: &str) -> String {
+    format!("high scores are not being saved: {why}")
 }
 
 /// The game as a snapshot, for a failure report.
