@@ -442,7 +442,9 @@ The first frontend runs in the terminal. It needs no graphics library, works ove
 - **Mouse and keyboard are both complete.** See [Controls](#controls).
 - **It redraws only when something changes**, except while win pulses are animating. The visible clock counts as a change. When an update says that the clock is running, the frontend advances the display itself, because updates alone would make it appear to skip seconds.
 - **High scores and results have their own screens.** Warnings appear in the status line until dismissed.
-- **The terminal is always restored**, including after a panic.
+- **The terminal is always restored**, including after a panic. A panic on the drawing thread restores it at once. A panic on another thread, such as the session's, is held and printed after the frontend has given the screen back.
+- **A lost connection is opened again once.** A connection that closes before its welcome means that the session has ended, and the frontend exits.
+- **Logging never stops the game.** If the log file cannot be opened, nothing is logged and the status line says so.
 
 The frontend also has one inbox and one loop. The inbox is a small bounded channel that two threads feed: one forwards key and mouse events, and the other forwards messages from the client's `Outbox`. When the channel is full, only the forwarding threads wait, and the `Outbox` goes on replacing old updates with new ones.
 
@@ -461,6 +463,8 @@ These are a starting point, defined in one table in the code.
 | Undo, pause, switch size, new game, help, quit | `u`, `p`, `z`, `n`, `?`, `q` | Footer buttons |
 | Save a snapshot, turn recording on or off, high scores | `s`, `r`, `H` | Footer buttons |
 | Cancel generation, dismiss a warning, close a screen | Escape | On-screen button |
+
+On a wrapping board the keyboard moves the selection across the edges. Ctrl-C quits like `q`. The status line answers a refused request until the next command, and then returns to the oldest warning not yet dismissed.
 
 After a win, selecting a piece with a click, Space, or Enter launches another pulse.
 
@@ -488,7 +492,7 @@ The compact size drops icons because an icon would cover the lines that show whi
 - **Line weight is a weak signal on its own.** Heavy lines are only about three times as thick as light ones. Color and the filled bulb carry most of the difference, and weight backs them up.
 - **A triangle does not reach the cell edge**, so a single-side server pointing up or down leaves a small gap before its neighbor's cable. This was accepted, because the server is meant to stand out.
 - **Icons need room to the right.** In the standard version of the font, many icons are drawn wider than one column, although the terminal counts them as one. The layout therefore leaves the next column blank or part of the same colored block. The bulbs fit in one column, so cables can touch them. This also works with the font's "Mono" version, where every icon fits.
-- **Colors come from a small named theme** in one place: live, dead, server, locked, tentative, and selection. It uses 24-bit color when the terminal reports support for it, and the nearest of the 256 standard colors otherwise.
+- **Colors come from a small named theme** in one place: live, dead, server, locked, tentative, and selection. It uses 24-bit color when the terminal reports support for it through `COLORTERM`, and 256 standard colors otherwise. Those are picked by hand, because the nearest match is the same gray for a locked cell, a tentative cell, and a selected plain one.
 - **Symbols are defined in the same place**, so changing an icon is a one-line edit.
 
 ### Later Frontends

@@ -136,6 +136,45 @@ fn parent(path: &Path) -> io::Result<&Path> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path has no directory"))
 }
 
+/// Writes a new file in this directory, named by the UTC date and time and
+/// this extension. It appears whole or not at all, and replaces nothing.
+pub(crate) fn create_dated(
+    directory: &Path,
+    extension: &str,
+    now: SystemTime,
+    contents: &[u8],
+) -> io::Result<(File, PathBuf)> {
+    fs::create_dir_all(directory)?;
+    let mut temporary = NamedTempFile::new_in(directory)?;
+    temporary.write_all(contents)?;
+    temporary.as_file().sync_all()?;
+    let stamp = format!("{}-{}", utc_date(now), utc_time_of_day(now));
+    let mut path = directory.join(format!("{stamp}.{extension}"));
+    let mut number = 1u32;
+    loop {
+        match temporary.persist_noclobber(&path) {
+            Ok(file) => return Ok((file, path)),
+            // Another was made within the same second.
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                temporary = error.file;
+                number += 1;
+                path = directory.join(format!("{stamp}-{number}.{extension}"));
+            }
+            Err(error) => return Err(error.error),
+        }
+    }
+}
+
+/// Saves snapshot text the player asked to keep, and says where.
+///
+/// # Errors
+///
+/// Fails when the file cannot be written.
+pub fn save_snapshot(locations: &Locations, text: &str) -> io::Result<PathBuf> {
+    let directory = locations.snapshots_dir();
+    create_dated(&directory, "snapshot", SystemTime::now(), text.as_bytes()).map(|(_, path)| path)
+}
+
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
 /// The day in UTC, as `YYYY-MM-DD`. The standard library knows no time zones
@@ -281,6 +320,20 @@ mod tests {
         let mode = std::os::unix::fs::PermissionsExt::mode(&path.metadata().unwrap().permissions());
         assert_eq!(mode & 0o777, 0o600, "readable by its owner only");
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn saved_snapshots_never_replace_each_other() {
+        let root = tempfile::tempdir().unwrap();
+        let locations = Locations::under(root.path(), root.path(), root.path());
+
+        let first = save_snapshot(&locations, "first").unwrap();
+        let second = save_snapshot(&locations, "second").unwrap();
+
+        assert_ne!(first, second);
+        assert!(first.starts_with(locations.snapshots_dir()));
+        assert_eq!(fs::read_to_string(first).unwrap(), "first");
+        assert_eq!(fs::read_to_string(second).unwrap(), "second");
     }
 
     #[test]

@@ -5,13 +5,12 @@
 //! anything else, so a crash loses at most the action in progress.
 
 use crate::session::Current;
-use crate::storage::{utc_date, utc_time_of_day};
+use crate::storage::create_dated;
 use netwalk_core::{InvalidLevel, Logged, Replay};
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 use std::time::SystemTime;
-use tempfile::NamedTempFile;
 
 /// The game so far as a replay: its starting position and every action.
 pub(crate) fn replay(current: &Current) -> Result<Replay, InvalidLevel> {
@@ -40,30 +39,11 @@ impl Recording {
         now: SystemTime,
     ) -> io::Result<Recording> {
         let text = replay(current).map_err(io::Error::other)?.to_string();
-        fs::create_dir_all(directory)?;
-        let mut temporary = NamedTempFile::new_in(directory)?;
-        temporary.write_all(text.as_bytes())?;
-        temporary.as_file().sync_all()?;
-        let stamp = format!("{}-{}", utc_date(now), utc_time_of_day(now));
-        let mut name = format!("{stamp}.replay");
-        let mut number = 1u32;
-        loop {
-            match temporary.persist_noclobber(directory.join(&name)) {
-                Ok(file) => {
-                    return Ok(Recording {
-                        file,
-                        written: current.game.log().len(),
-                    });
-                }
-                // Another game started within the same second.
-                Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
-                    temporary = error.file;
-                    number += 1;
-                    name = format!("{stamp}-{number}.replay");
-                }
-                Err(error) => return Err(error.error),
-            }
-        }
+        let (file, _) = create_dated(directory, "replay", now, text.as_bytes())?;
+        Ok(Recording {
+            file,
+            written: current.game.log().len(),
+        })
     }
 
     /// Writes the actions that are not in the file yet, each as a whole line
