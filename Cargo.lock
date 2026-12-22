@@ -615,6 +615,8 @@ dependencies = [
  "netwalk-protocol",
  "netwalk-session",
  "netwalk-tui",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]

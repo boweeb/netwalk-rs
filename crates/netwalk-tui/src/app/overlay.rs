@@ -104,6 +104,20 @@ impl App {
         }
     }
 
+    /// Closes the high score screen when its table will not arrive: the one
+    /// asked for by `id`, or any still waiting. Says whether it did.
+    pub(super) fn abandon_scores(&mut self, id: Option<u64>) -> bool {
+        let waiting = matches!(
+            &self.overlay,
+            Some(Overlay::Scores { request, entries: None, .. })
+                if id.is_none_or(|id| id == *request)
+        );
+        if waiting {
+            self.close();
+        }
+        waiting
+    }
+
     pub(super) fn scored(&mut self, id: u64, scores: Vec<ScoreEntry>) -> Effect {
         match &mut self.overlay {
             Some(Overlay::Scores {
@@ -125,7 +139,7 @@ impl App {
         effect
     }
 
-    fn start_message(&mut self, source: StartSource, discard: bool) -> ClientMessage {
+    pub(super) fn start_message(&mut self, source: StartSource, discard: bool) -> ClientMessage {
         let id = self.next_id();
         self.starting = Some((id, source.clone()));
         ClientMessage::Start {
@@ -149,6 +163,9 @@ impl App {
             Ok(text) => Some(self.start_message(StartSource::Snapshot(text), false)),
             Err(error) => {
                 self.notice(format!("snapshot not read: {error}"));
+                if self.status() == Status::NoGame {
+                    self.choose();
+                }
                 None
             }
         }
@@ -587,6 +604,43 @@ mod tests {
     }
 
     #[test]
+    fn a_table_that_will_not_arrive_closes_its_screen() {
+        let mut app = app();
+        state(&mut app, playing(Status::Playing));
+        press(&mut app, KeyCode::Char('H'));
+        let why = Refusal::Failed {
+            message: "bad file".to_string(),
+        };
+        refused(&mut app, 1, why);
+        assert_eq!(app.overlay(), None);
+        assert_eq!(app.message().as_deref(), Some("bad file"));
+
+        press(&mut app, KeyCode::Char('H'));
+        send(
+            &mut app,
+            ServerMessage::Welcome {
+                protocol: netwalk_protocol::PROTOCOL_VERSION,
+                session: "s".to_string(),
+            },
+        );
+        app.closed();
+        assert_eq!(app.overlay(), None);
+    }
+
+    #[test]
+    fn a_snapshot_that_cannot_be_read_offers_the_list_again() {
+        let mut app = app();
+        state(&mut app, Update::default());
+        click(&mut app, "Snapshot file…");
+        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Enter);
+
+        app.loaded(Err(io::Error::other("gone")));
+
+        assert_eq!(app.overlay(), Some(&Overlay::Choose { selected: 0 }));
+    }
+
+    #[test]
     fn a_failed_generation_shows_why_and_offers_the_levels_again() {
         let mut app = app();
         state(&mut app, Update::default());
@@ -767,5 +821,34 @@ mod tests {
         assert_eq!(click(&mut app, "arrows").action, None);
         click(&mut app, " Esc close");
         assert_eq!(app.overlay(), None);
+    }
+
+    #[test]
+    fn the_game_the_host_asked_for_replaces_only_with_consent() {
+        let mut app = app();
+        app.start_with(Some(newbie()));
+
+        let effect = state(&mut app, playing(Status::Paused));
+        assert_eq!(sent(effect), start(newbie(), false, 1));
+        assert_eq!(state(&mut app, playing(Status::Paused)).action, None);
+        refused(&mut app, 1, Refusal::UnfinishedGame);
+
+        assert_eq!(app.overlay(), Some(&Overlay::Replace(newbie())));
+    }
+
+    #[test]
+    fn a_refused_start_without_a_game_offers_the_levels() {
+        let mut app = app();
+        app.start_with(Some(newbie()));
+        state(&mut app, Update::default());
+        assert_eq!(app.overlay(), None);
+
+        let why = Refusal::Invalid {
+            message: "no".to_string(),
+        };
+        refused(&mut app, 1, why);
+
+        assert_eq!(app.overlay(), Some(&Overlay::Choose { selected: 0 }));
+        assert_eq!(app.message().as_deref(), Some("no"));
     }
 }

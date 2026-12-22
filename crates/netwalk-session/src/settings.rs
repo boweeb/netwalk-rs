@@ -24,6 +24,24 @@ pub struct Settings {
     pub record: bool,
 }
 
+impl Settings {
+    /// Takes a name given on the command line, which the same rules apply to
+    /// as to the settings file.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the name cannot be used, and says why.
+    pub fn set_player(&mut self, name: String) -> Result<(), String> {
+        if !valid_name(&name) {
+            return Err(format!(
+                "a player name must be 1 to {MAX_NAME} printable characters"
+            ));
+        }
+        self.player = name;
+        Ok(())
+    }
+}
+
 impl Default for Settings {
     /// The login name, or `player`, and no recording.
     fn default() -> Settings {

@@ -22,7 +22,7 @@ mod view;
 
 use app::App;
 use inbox::{Inbox, Message};
-use netwalk_protocol::{ClientMessage, Rejection, ServerMessage};
+use netwalk_protocol::{ClientMessage, Rejection, ServerMessage, StartSource};
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
@@ -60,6 +60,9 @@ pub struct Options {
     pub save_snapshot: SaveSnapshot,
     /// Called when the player starts from a snapshot file.
     pub load_snapshot: LoadSnapshot,
+    /// A game to start once the session has said where it stands. Replacing
+    /// an unfinished game asks the player first.
+    pub start: Option<StartSource>,
     /// Where to write `netwalk.log`. Nothing is logged without it, because
     /// standard error would corrupt the display.
     pub log_dir: Option<PathBuf>,
@@ -130,10 +133,12 @@ pub fn run(options: Options) -> Result<Exit, Error> {
         mut connect,
         save_snapshot,
         load_snapshot,
+        start,
         log_dir,
     } = options;
     let colorterm = std::env::var("COLORTERM").ok();
     let mut app = App::new(Theme::new(Depth::detect(colorterm.as_deref())));
+    app.start_with(start);
     if let Some(directory) = log_dir
         && let Err(error) = logging::to_file(&directory)
     {

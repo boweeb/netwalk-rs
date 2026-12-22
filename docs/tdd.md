@@ -520,6 +520,10 @@ The compact size drops icons because an icon would cover the lines that show whi
 
 `netwalk generate LEVEL [--seed N]` or `netwalk generate --code CODE` prints the puzzle as a snapshot, with its par and puzzle code. Without a seed, one comes from the operating system. It exits with 0 on success, 1 when generation runs out of attempts, 2 when the level or code is invalid (including a code from another generator version), and 101 if the system supplies no seed. Only built-in levels can be named until custom levels are loaded from the settings directory.
 
+`netwalk play [LEVEL]` takes a level, or `--code CODE`, or `--snapshot FILE`, and without any of them does what `netwalk` does. `--record` and `--player NAME` work with both, and override the settings file, which overrides the defaults. Settings, level, code, and snapshot file are checked before a session starts. Both exit with 0 after a normal quit, hangup, or termination signal, 1 when the game cannot be saved or the terminal fails, 2 when the settings or input are invalid, and 101 when the session stops unexpectedly. Without a signal watch they refuse to start, because a termination signal would then leave the terminal unusable.
+
+`netwalk scores [LEVEL]` prints every level's table, or one. It exits with 0 on success, 1 when the scores cannot be read, and 2 when there is no such level.
+
 Results go to standard output. Logs and diagnostics go to standard error, except while the terminal frontend is running, when they go to a file so that they do not corrupt the display.
 
 ## Dependencies

@@ -4,7 +4,8 @@
 
 use crate::script::MAX_FILE_BYTES;
 use crate::settings::printable;
-use crate::storage::{FileLock, ReadError, read_limited, replace_file};
+use crate::storage::{FileLock, Locations, ReadError, read_limited, replace_file};
+use netwalk_core::Level;
 use netwalk_protocol::ScoreEntry;
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -142,6 +143,15 @@ pub(crate) fn read(path: &Path, level: &str, rules: [u8; 3]) -> Result<Vec<Score
         .find(|table| table.level == level && table.rules == rules);
     let entries = table.map_or_default(|table| table.entries);
     Ok(entries.into_iter().map(ScoreEntry::from).collect())
+}
+
+/// A level's high scores, best first, for a host that runs no session.
+///
+/// # Errors
+///
+/// Fails when the file cannot be locked or read.
+pub fn read_scores(locations: &Locations, level: &Level) -> Result<Vec<ScoreEntry>, String> {
+    read(&locations.scores_file(), level.id(), level.rules().packed())
 }
 
 /// Adds an entry to a level's table and returns its place, from one. A file

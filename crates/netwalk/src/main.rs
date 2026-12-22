@@ -1,27 +1,54 @@
 //! The `NetWalk` executable.
 
 mod generate;
+mod play;
 mod run;
+mod scores;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-// Declares the dependency direction from the TDD until the first real use.
-use netwalk_core as _;
-use netwalk_protocol as _;
-use netwalk_tui as _;
-
 /// A puzzle game about connecting a network.
+///
+/// With no command, it resumes the suspended game, or asks for a level.
 #[derive(Debug, Parser)]
-#[command(version, about)]
+#[command(version, about, args_conflicts_with_subcommands = true)]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
+    #[command(flatten)]
+    options: play::Options,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Start a game from a level, a puzzle code, or a snapshot.
+    ///
+    /// Replacing an unfinished game asks first. Exits with 0 after a normal
+    /// quit, 1 when the game could not be saved or the terminal failed, and 2
+    /// when the settings or the input are invalid.
+    Play {
+        /// The level, such as `newbie`, `normal`, `nerd`, or one of your own.
+        #[arg(conflicts_with_all = ["code", "snapshot"])]
+        level: Option<String>,
+        /// A puzzle code, instead of a level.
+        #[arg(long, conflicts_with = "snapshot")]
+        code: Option<String>,
+        /// A snapshot file, instead of a level.
+        #[arg(long)]
+        snapshot: Option<PathBuf>,
+        #[command(flatten)]
+        options: play::Options,
+    },
+    /// Print the high scores.
+    ///
+    /// Exits with 0 on success, 1 when the scores cannot be read, and 2 when
+    /// there is no such level.
+    Scores {
+        /// One level's table, instead of all of them.
+        level: Option<String>,
+    },
     /// Play a script and report the result.
     ///
     /// Exits with 0 when the script passes, 1 when an expectation fails or an
@@ -52,7 +79,17 @@ enum Command {
 fn main() -> ExitCode {
     // An unusable command line exits with 2, like any other invalid input.
     let cli = Cli::parse();
-    match cli.command {
+    let Some(command) = cli.command else {
+        return play::execute(None, cli.options);
+    };
+    match command {
+        Command::Play {
+            level,
+            code,
+            snapshot,
+            options,
+        } => play::execute(play::Source::from_args(level, code, snapshot), options),
+        Command::Scores { level } => scores::execute(level.as_deref()),
         Command::Run { script } => run::execute(&script),
         Command::Generate { level, seed, code } => generate::execute(&match (level, code) {
             (_, Some(code)) => generate::Source::Code(code),

@@ -14,6 +14,10 @@ netwalk-core.workspace = true
 netwalk-protocol.workspace = true
 netwalk-session.workspace = true
 netwalk-tui.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

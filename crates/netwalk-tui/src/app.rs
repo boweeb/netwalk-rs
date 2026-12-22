@@ -113,6 +113,8 @@ pub(crate) struct App {
     levels: Vec<LevelInfo>,
     /// The start request still unanswered, kept to ask again with.
     starting: Option<(u64, StartSource)>,
+    /// A game the host asked for, until it has been requested.
+    wanted: Option<StartSource>,
     pub(crate) theme: Theme,
     /// The whole terminal.
     area: Rect,
@@ -137,6 +139,11 @@ impl App {
             theme,
             ..App::default()
         }
+    }
+
+    /// Asks for this game as soon as the session's state is known.
+    pub(crate) fn start_with(&mut self, source: Option<StartSource>) {
+        self.wanted = source;
     }
 
     /// Notes the size of the terminal, and keeps the selection in view.
@@ -568,12 +575,21 @@ impl App {
                     self.quitting = None;
                     self.notice(format!("not quitting: {why}"));
                     self.overlay = Some(Overlay::Discard);
-                } else if let Some(source) = self.start_answered(id)
-                    && refusal == Refusal::UnfinishedGame
-                {
-                    self.overlay = Some(Overlay::Replace(source));
-                } else {
+                } else if self.abandon_scores(Some(id)) {
                     self.notice = Some(why);
+                } else {
+                    match self.start_answered(id) {
+                        Some(source) if refusal == Refusal::UnfinishedGame => {
+                            self.overlay = Some(Overlay::Replace(source));
+                        }
+                        refused => {
+                            self.notice = Some(why);
+                            // With nothing to play, offer the list again.
+                            if refused.is_some() && self.status() == Status::NoGame {
+                                self.choose();
+                            }
+                        }
+                    }
                 }
                 Effect::REDRAW
             }
@@ -606,6 +622,12 @@ impl App {
         let before = self.update().map(|old| old.status);
         let status = update.status;
         self.update = Some((update, now));
+        // Asked for before the screens follow, so that the list of levels
+        // does not open in front of it.
+        let wanted = self
+            .wanted
+            .take()
+            .map(|source| self.start_message(source, false));
         let screened = self.follow_status(before, status, now);
         if let Some((identity, server)) = started {
             self.board = Some(identity);
@@ -619,7 +641,7 @@ impl App {
         let seconds = self.elapsed(now).map(|elapsed| elapsed.as_secs());
         Effect {
             redraw: screened || !same || seconds != self.shown_seconds,
-            action: None,
+            action: wanted.map(Action::Send),
         }
     }
 
@@ -632,6 +654,8 @@ impl App {
         tracing::warn!("the connection closed; connecting again");
         self.quitting = None;
         self.starting = None;
+        // The answer to a table asked for is lost with the connection.
+        self.abandon_scores(None);
         Effect::action(Action::Reconnect)
     }
 
