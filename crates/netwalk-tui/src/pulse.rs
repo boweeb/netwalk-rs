@@ -3,7 +3,7 @@
 
 use crate::board::{self, At};
 use netwalk_protocol::BoardView;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 /// How long a pulse stays on the cells at one distance.
@@ -11,6 +11,10 @@ const FRAME: Duration = Duration::from_millis(70);
 
 /// The most pulses in flight, so that a held key cannot pile them up.
 const MOST: usize = 16;
+
+/// The most frames a pulse takes, so that the results of a large board are not
+/// kept waiting. A longer path lights several distances at once.
+const FRAMES: usize = 40;
 
 const NORTH: u8 = 1;
 const EAST: u8 = 2;
@@ -30,7 +34,7 @@ fn rings(view: &BoardView) -> Vec<Vec<At>> {
         next.or(view.wrap.then_some(around))
     };
     let start = (view.server.x, view.server.y);
-    let mut seen = vec![start];
+    let mut seen = BTreeSet::from([start]);
     let mut queue = VecDeque::from([(start, 0usize)]);
     let mut rings: Vec<Vec<At>> = Vec::new();
     while let Some(((x, y), distance)) = queue.pop_front() {
@@ -50,13 +54,19 @@ fn rings(view: &BoardView) -> Vec<Vec<At>> {
         for (side, facing, neighbor) in neighbors {
             let Some(at) = neighbor else { continue };
             let connected = sides & side != 0 && board::piece(view, at).sides & facing != 0;
-            if connected && !seen.contains(&at) {
-                seen.push(at);
+            if connected && seen.insert(at) {
                 queue.push_back((at, distance + 1));
             }
         }
     }
     rings
+}
+
+/// What each frame of a pulse lights.
+fn frames_of(view: &BoardView) -> Vec<Vec<At>> {
+    let rings = rings(view);
+    let together = rings.len().div_ceil(FRAMES).max(1);
+    rings.chunks(together).map(<[_]>::concat).collect()
 }
 
 /// The pulses in flight.
@@ -100,10 +110,10 @@ impl Pulses {
         if !self.is_moving() {
             return Vec::new();
         }
-        let rings = rings(view);
+        let lit = frames_of(view);
         self.frames(now)
             .into_iter()
-            .filter_map(|frame| rings.get(usize::try_from(frame).ok()?))
+            .filter_map(|frame| lit.get(usize::try_from(frame).ok()?))
             .flatten()
             .copied()
             .collect()
@@ -115,7 +125,7 @@ impl Pulses {
         if !self.is_moving() {
             return false;
         }
-        let length = u128::try_from(rings(view).len()).unwrap_or(u128::MAX);
+        let length = u128::try_from(frames_of(view).len()).unwrap_or(u128::MAX);
         self.launched
             .retain(|&launched| Pulses::frame(launched, now) < length);
         self.frames(now) != self.drawn
@@ -176,6 +186,17 @@ mod tests {
         let board = view(true, &["───"], (0, 0));
 
         assert_eq!(rings(&board), [vec![(0, 0)], vec![(1, 0), (2, 0)]]);
+    }
+
+    #[test]
+    fn a_long_path_takes_no_more_frames_than_a_short_one() {
+        let row = format!("╶{}╴", "─".repeat(198));
+        let board = view(false, &[&row], (0, 0));
+
+        let lit = frames_of(&board);
+
+        assert_eq!(lit.len(), FRAMES);
+        assert_eq!(lit.concat().len(), 200);
     }
 
     #[test]

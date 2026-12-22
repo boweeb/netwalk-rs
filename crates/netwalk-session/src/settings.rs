@@ -95,12 +95,12 @@ fn reorders_text(c: char) -> bool {
     )
 }
 
-/// Escapes control characters, so that a file's contents cannot drive the
-/// terminal that shows an error about it.
+/// Escapes control and direction characters, so that a file's contents cannot
+/// drive or disguise what the terminal shows of it.
 pub(crate) fn printable(text: &str) -> String {
     text.chars()
         .map(|c| {
-            if c.is_control() {
+            if c.is_control() || reorders_text(c) {
                 c.escape_default().to_string()
             } else {
                 c.to_string()

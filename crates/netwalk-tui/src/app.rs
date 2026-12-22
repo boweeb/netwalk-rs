@@ -385,6 +385,7 @@ impl App {
                 (true, at) => at,
             }
         };
+        let before = (self.cursor.selected, self.cursor.offset);
         let (x, y) = self.cursor.selected;
         self.cursor.selected = match direction {
             Direction::Up => (x, along(y, false, height)),
@@ -393,7 +394,10 @@ impl App {
             Direction::Right => (along(x, true, width), y),
         };
         self.follow();
-        Effect::REDRAW
+        Effect {
+            redraw: (self.cursor.selected, self.cursor.offset) != before,
+            action: None,
+        }
     }
 
     fn switch_size(&mut self) -> Effect {

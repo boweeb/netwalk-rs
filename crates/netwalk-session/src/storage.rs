@@ -134,7 +134,18 @@ pub fn replace_file(path: &Path, contents: &[u8]) -> io::Result<()> {
 
 /// Flushes a directory, because a rename is not durable until it is.
 fn sync_directory(directory: &Path) -> io::Result<()> {
-    File::open(directory)?.sync_all()
+    match File::open(directory)?.sync_all() {
+        // Some network filesystems cannot, and the file is already in place.
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        }
+        result => result,
+    }
 }
 
 fn parent(path: &Path) -> io::Result<&Path> {
@@ -148,6 +159,16 @@ fn parent(path: &Path) -> io::Result<&Path> {
             }
         })
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path has no directory"))
+}
+
+/// Refuses to write what [`read_limited`] would later refuse to read.
+pub(crate) fn check_size(bytes: u64) -> io::Result<()> {
+    if bytes > MAX_FILE_BYTES {
+        return Err(io::Error::other(format!(
+            "it would be larger than {MAX_FILE_BYTES} bytes"
+        )));
+    }
+    Ok(())
 }
 
 /// Writes a new file in this directory, named by the UTC date and time and
@@ -167,7 +188,10 @@ pub(crate) fn create_dated(
     let mut number = 1u32;
     loop {
         match temporary.persist_noclobber(&path) {
-            Ok(file) => return Ok((file, path)),
+            Ok(file) => {
+                sync_directory(directory)?;
+                return Ok((file, path));
+            }
             // Another was made within the same second.
             Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
                 temporary = error.file;
@@ -324,6 +348,12 @@ mod tests {
         assert_eq!(parent(Path::new("file")).unwrap(), Path::new("."));
         assert_eq!(parent(Path::new("a/file")).unwrap(), Path::new("a"));
         assert!(parent(Path::new("/")).is_err());
+    }
+
+    #[test]
+    fn nothing_too_large_to_read_is_written() {
+        assert!(check_size(MAX_FILE_BYTES).is_ok());
+        assert!(check_size(MAX_FILE_BYTES + 1).is_err());
     }
 
     #[test]

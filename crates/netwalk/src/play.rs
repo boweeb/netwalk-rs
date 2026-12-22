@@ -100,12 +100,13 @@ impl Source {
 }
 
 /// The level with this identifier. One typed in the wrong case still finds
-/// it, unless another level is spelled exactly that way.
+/// it, unless that would fit more than one level.
 pub fn find_level<'a>(levels: &'a [Level], id: &str) -> Option<&'a Level> {
     levels.iter().find(|level| level.id() == id).or_else(|| {
-        levels
+        let mut close = levels
             .iter()
-            .find(|level| level.id().eq_ignore_ascii_case(id))
+            .filter(|level| level.id().eq_ignore_ascii_case(id));
+        close.next().filter(|_| close.next().is_none())
     })
 }
 
@@ -119,7 +120,7 @@ fn expand_home(path: &str, home: Option<&Path>) -> PathBuf {
 
 /// Writes a diagnostic. After a hangup standard error may be gone, so a
 /// failure to write is ignored, where `eprintln!` would panic.
-fn complain(message: impl Display) {
+pub(crate) fn complain(message: impl Display) {
     let _ = writeln!(io::stderr(), "{message}");
 }
 
@@ -285,6 +286,21 @@ mod tests {
                 Ok(StartSource::Level("Torus".to_string()))
             );
         }
+    }
+
+    #[test]
+    fn a_spelling_that_fits_two_levels_finds_neither() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("levels.toml");
+        let level =
+            |id: &str| format!("[[level]]\nid = \"{id}\"\nname = \"T\"\nwidth = 4\nheight = 4\n");
+        std::fs::write(&path, level("Torus") + &level("torus")).unwrap();
+        let levels = load_levels(&path).levels;
+
+        let found = |id| find_level(&levels, id).map(Level::id);
+
+        assert_eq!(found("torus"), Some("torus"));
+        assert_eq!(found("TORUS"), None);
     }
 
     #[test]

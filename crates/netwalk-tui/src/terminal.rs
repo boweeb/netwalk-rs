@@ -47,6 +47,7 @@ impl Screen {
                 // Part of the setup may have happened.
                 restore(&mut io::stdout());
                 uninstall(previous);
+                print_held(&held);
                 Err(error)
             }
         }

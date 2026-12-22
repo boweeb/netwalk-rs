@@ -5,7 +5,7 @@
 //! anything else, so a crash loses at most the action in progress.
 
 use crate::session::Current;
-use crate::storage::create_dated;
+use crate::storage::{check_size, create_dated};
 use netwalk_core::{InvalidLevel, Logged, Replay};
 use std::fs::File;
 use std::io::{self, Write};
@@ -39,6 +39,7 @@ impl Recording {
         now: SystemTime,
     ) -> io::Result<Recording> {
         let text = replay(current).map_err(io::Error::other)?.to_string();
+        check_size(text.len() as u64)?;
         let (file, _) = create_dated(directory, "replay", now, text.as_bytes())?;
         Ok(Recording {
             file,
@@ -50,7 +51,9 @@ impl Recording {
     /// with no buffer to outlive the call.
     pub(crate) fn append(&mut self, log: &[Logged]) -> io::Result<()> {
         for logged in log.iter().skip(self.written) {
-            self.file.write_all(format!("{logged}\n").as_bytes())?;
+            let line = format!("{logged}\n");
+            check_size(self.file.metadata()?.len() + line.len() as u64)?;
+            self.file.write_all(line.as_bytes())?;
             self.written += 1;
         }
         Ok(())
