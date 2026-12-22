@@ -119,7 +119,8 @@ pub(crate) fn read_limited(path: &Path, limit: u64) -> Result<String, ReadError>
 ///
 /// # Errors
 ///
-/// Fails when any step does. The old file is then untouched.
+/// Fails when any step does. The old file is then untouched, unless only the
+/// last step failed, which is making the replacement survive a power loss.
 pub fn replace_file(path: &Path, contents: &[u8]) -> io::Result<()> {
     let directory = parent(path)?;
     fs::create_dir_all(directory)?;
@@ -128,12 +129,24 @@ pub fn replace_file(path: &Path, contents: &[u8]) -> io::Result<()> {
     temporary.write_all(contents)?;
     temporary.as_file().sync_all()?;
     temporary.persist(path).map_err(|error| error.error)?;
-    Ok(())
+    sync_directory(directory)
+}
+
+/// Flushes a directory, because a rename is not durable until it is.
+fn sync_directory(directory: &Path) -> io::Result<()> {
+    File::open(directory)?.sync_all()
 }
 
 fn parent(path: &Path) -> io::Result<&Path> {
     path.parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
+        // A bare file name is in the current directory.
+        .map(|parent| {
+            if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            }
+        })
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path has no directory"))
 }
 
@@ -304,6 +317,13 @@ mod tests {
         assert_eq!(found.suspended_file(), state.join("suspended.replay"));
         assert_eq!(found.recordings_dir(), state.join("recordings"));
         assert_eq!(found.log_dir(), state);
+    }
+
+    #[test]
+    fn a_bare_file_name_is_in_the_current_directory() {
+        assert_eq!(parent(Path::new("file")).unwrap(), Path::new("."));
+        assert_eq!(parent(Path::new("a/file")).unwrap(), Path::new("a"));
+        assert!(parent(Path::new("/")).is_err());
     }
 
     #[test]
