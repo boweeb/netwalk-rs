@@ -3,6 +3,10 @@
 //! Nothing here touches the terminal or the session, so tests drive it with
 //! messages and look at what comes back.
 
+mod overlay;
+
+pub(crate) use overlay::{Kind, Overlay};
+
 use crate::Exit;
 use crate::board::{self, At, Size, Viewport};
 use crate::controls::{self, Command, Direction};
@@ -10,8 +14,8 @@ use crate::status;
 use crate::theme::Theme;
 use crate::view;
 use netwalk_protocol::{
-    Action as Move, BoardView, Cell, ClientMessage, Mark, PROTOCOL_VERSION, Payload, Rejection,
-    Role, ServerMessage, Status, Turn, Update,
+    Action as Move, BoardView, Cell, ClientMessage, LevelInfo, Mark, PROTOCOL_VERSION, Payload,
+    Refusal, Rejection, Role, ServerMessage, StartSource, Status, Turn, Update,
 };
 use ratatui::crossterm::event::{
     Event, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -28,6 +32,8 @@ pub(crate) enum Action {
     Send(ClientMessage),
     /// Keep this snapshot text.
     Save(String),
+    /// Read the snapshot in this file.
+    Load(String),
     Reconnect,
     Exit(Exit),
     Reject(Rejection),
@@ -100,6 +106,12 @@ pub(crate) struct App {
     requests: u64,
     /// The identifier of the quit request still unanswered.
     quitting: Option<u64>,
+    /// The screen drawn over the board.
+    overlay: Option<Overlay>,
+    /// The levels on offer, as the session listed them.
+    levels: Vec<LevelInfo>,
+    /// The start request still unanswered, kept to ask again with.
+    starting: Option<(u64, StartSource)>,
     pub(crate) theme: Theme,
     /// The whole terminal.
     area: Rect,
@@ -153,7 +165,11 @@ impl App {
         let stale = command != Command::Escape
             && !matches!(command, Command::Select(_) | Command::Scroll(_))
             && self.notice.take().is_some();
-        let mut effect = self.perform(command);
+        let mut effect = if self.overlay.is_some() {
+            self.on_overlay(command)
+        } else {
+            self.perform(command)
+        };
         effect.redraw |= stale;
         effect
     }
@@ -197,6 +213,10 @@ impl App {
                 let on = !self.update().is_some_and(|update| update.recording);
                 self.request(|id| ClientMessage::Recording { id, on })
             }
+            Command::NewGame => self.choose(),
+            Command::Scores => self.show_scores(),
+            Command::Help => self.show(Overlay::Help),
+            Command::Enter | Command::Yes => Effect::NONE,
             Command::Escape => self.escape(),
             Command::Quit => self.quit(),
         }
@@ -271,6 +291,9 @@ impl App {
 
     fn mouse(&mut self, mouse: MouseEvent) -> Effect {
         let position = Position::new(mouse.column, mouse.row);
+        if self.overlay.is_some() {
+            return self.overlay_mouse(mouse.kind, position);
+        }
         let sideways = mouse.modifiers.contains(KeyModifiers::SHIFT);
         let wheel = |plain, shifted| Command::Scroll(if sideways { shifted } else { plain });
         let click = match mouse.kind {
@@ -430,7 +453,11 @@ impl App {
     pub(crate) fn input(&mut self, event: &Event) -> Effect {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
-                controls::command(*key).map_or(Effect::NONE, |command| self.run(command))
+                if matches!(self.overlay, Some(Overlay::Entry { .. })) {
+                    self.type_key(*key)
+                } else {
+                    controls::command(*key).map_or(Effect::NONE, |command| self.run(command))
+                }
             }
             Event::Mouse(mouse) => self.mouse(*mouse),
             Event::Resize(width, height) => {
@@ -455,7 +482,7 @@ impl App {
         match message {
             ServerMessage::Welcome { .. } => {
                 self.welcomed = true;
-                Effect::NONE
+                self.request(|id| ClientMessage::Levels { id })
             }
             ServerMessage::Rejected { reason, .. } => Effect::action(Action::Reject(reason)),
             ServerMessage::Accepted { id, .. } if self.quitting == Some(id) => {
@@ -465,12 +492,32 @@ impl App {
                 payload: Some(Payload::Snapshot(text)),
                 ..
             } => Effect::action(Action::Save(text)),
+            ServerMessage::Accepted {
+                payload: Some(Payload::Levels(levels)),
+                ..
+            } => {
+                self.levels = levels;
+                Effect::REDRAW
+            }
+            ServerMessage::Accepted {
+                id,
+                payload: Some(Payload::Scores(entries)),
+                ..
+            } => self.scored(id, entries),
+            ServerMessage::Accepted { id, .. } if self.start_answered(id).is_some() => {
+                Effect::REDRAW
+            }
             ServerMessage::Accepted { .. } => Effect::NONE,
             ServerMessage::Refused { id, refusal } => {
                 let why = status::refusal(&refusal);
                 if self.quitting == Some(id) {
                     self.quitting = None;
                     self.notice(format!("not quitting: {why}"));
+                    self.overlay = Some(Overlay::Discard);
+                } else if let Some(source) = self.start_answered(id)
+                    && refusal == Refusal::UnfinishedGame
+                {
+                    self.overlay = Some(Overlay::Replace(source));
                 } else {
                     self.notice = Some(why);
                 }
@@ -502,7 +549,10 @@ impl App {
         // selection, so that an update leaves a wheel scroll alone.
         let appeared =
             update.board.is_some() && self.update().is_none_or(|old| old.board.is_none());
+        let before = self.update().map(|old| old.status);
+        let status = update.status;
         self.update = Some((update, now));
+        let screened = self.follow_status(before, status);
         if let Some((identity, server)) = started {
             self.board = Some(identity);
             self.cursor.selected = (server.x, server.y);
@@ -514,7 +564,7 @@ impl App {
         }
         let seconds = self.elapsed(now).map(|elapsed| elapsed.as_secs());
         Effect {
-            redraw: !same || seconds != self.shown_seconds,
+            redraw: screened || !same || seconds != self.shown_seconds,
             action: None,
         }
     }
@@ -527,6 +577,7 @@ impl App {
         }
         tracing::warn!("the connection closed; connecting again");
         self.quitting = None;
+        self.starting = None;
         Effect::action(Action::Reconnect)
     }
 
@@ -707,9 +758,9 @@ pub(crate) mod tests {
     #[test]
     fn the_view_follows_the_selection_and_the_size_switches() {
         let mut app = App::default();
-        // The board gets 30 columns by 7 rows, above the status and six rows
+        // The board gets 30 columns by 7 rows, above the status and seven rows
         // of buttons.
-        app.resize(30, 16);
+        app.resize(30, 17);
         receive(&mut app, game(20, 20, false), Instant::now());
 
         for _ in 0..15 {
@@ -1025,7 +1076,10 @@ pub(crate) mod tests {
             protocol: PROTOCOL_VERSION,
             session: "s".to_string(),
         };
-        app.server(welcome, Instant::now());
+        assert!(matches!(
+            request(app.server(welcome, Instant::now())),
+            ClientMessage::Levels { .. }
+        ));
 
         assert_eq!(app.closed().action, Some(Action::Reconnect));
         // The new connection closes without a welcome.

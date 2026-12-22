@@ -468,7 +468,9 @@ On a wrapping board the keyboard moves the selection across the edges. Ctrl-C qu
 
 After a win, selecting a piece with a click, Space, or Enter launches another pulse.
 
-The host program tells the frontend where to save snapshots. As an observer, the frontend sends nothing after its greeting and offers only the controls that affect its own display: selecting, scrolling, switching size, help, and quit.
+Choosing a game, confirming a replacement or an unsaved quit, results, high scores, and help are screens drawn over the board. A screen does not pause the game. A game is chosen from the list of levels, by typing a puzzle code, or by typing the path of a snapshot file. Without a game, the list opens by itself.
+
+The host program reads that file for the frontend, and tells the frontend where to save snapshots. As an observer, the frontend sends nothing after its greeting and offers only the controls that affect its own display: selecting, scrolling, switching size, help, and quit.
 
 ### Board Appearance
 

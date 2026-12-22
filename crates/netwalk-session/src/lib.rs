@@ -25,4 +25,4 @@ pub use runner::{Failure, FailureKind, RunError, Summary, run};
 pub use script::{LoadError, MAX_FILE_BYTES, Script, display_path, load_script};
 pub use session::{Config, SessionHandle, SessionLost, ShutdownError, start};
 pub use settings::{Levels, Settings, SettingsError, load_levels, load_settings};
-pub use storage::{FileLock, Locations, replace_file, save_snapshot};
+pub use storage::{FileLock, Locations, load_snapshot, replace_file, save_snapshot};

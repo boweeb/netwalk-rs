@@ -2,6 +2,7 @@
 //!
 //! Settings, scores, and suspended games share these rules.
 
+use crate::script::MAX_FILE_BYTES;
 use etcetera::HomeDirError;
 use etcetera::base_strategy::{BaseStrategy, Xdg};
 use std::ffi::OsString;
@@ -173,6 +174,25 @@ pub(crate) fn create_dated(
 pub fn save_snapshot(locations: &Locations, text: &str) -> io::Result<PathBuf> {
     let directory = locations.snapshots_dir();
     create_dated(&directory, "snapshot", SystemTime::now(), text.as_bytes()).map(|(_, path)| path)
+}
+
+/// Reads snapshot text from a file the player named.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read, is not text, or is too large to be a
+/// snapshot.
+pub fn load_snapshot(path: &Path) -> io::Result<String> {
+    // Opening a pipe or a device could wait for ever.
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::Error::other("it is not a file"));
+    }
+    read_limited(path, MAX_FILE_BYTES).map_err(|error| match error {
+        ReadError::Io(error) => error,
+        ReadError::TooLarge => {
+            io::Error::other(format!("it is larger than {MAX_FILE_BYTES} bytes"))
+        }
+    })
 }
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;

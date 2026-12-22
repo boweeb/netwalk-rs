@@ -4,6 +4,7 @@
 use crate::app::App;
 use crate::board::{self, Highlights};
 use crate::controls::{BUTTONS, Command};
+use crate::screens;
 use crate::status;
 use netwalk_protocol::Status;
 use ratatui::Frame;
@@ -66,6 +67,9 @@ fn columns(label: &str) -> u16 {
 /// The longest label a button ever has.
 fn widest(command: Command) -> &'static str {
     match command {
+        Command::NewGame => " n new ",
+        Command::Scores => " H scores ",
+        Command::Help => " ? help ",
         Command::Undo => " u undo ",
         Command::Pause => " p resume ",
         Command::SwitchSize => " z size ",
@@ -76,8 +80,10 @@ fn widest(command: Command) -> &'static str {
         Command::Record => " r stop recording ",
         Command::Quit => " q quit ",
         Command::Escape => " Esc dismiss ",
-        // These have no button.
-        Command::Select(_)
+        // These have a button only on a screen, which labels its own.
+        Command::Enter
+        | Command::Yes
+        | Command::Select(_)
         | Command::Scroll(_)
         | Command::RotateLeft
         | Command::RotateRight
@@ -99,13 +105,26 @@ fn label(app: &App, command: Command) -> Option<&'static str> {
     })
 }
 
+/// The footer's buttons now: the open screen's, or the game's.
+fn offered(app: &App) -> Vec<(Command, &'static str)> {
+    match app.overlay() {
+        Some(overlay) => screens::buttons(overlay),
+        None => BUTTONS
+            .iter()
+            .filter_map(|&command| label(app, command).map(|label| (command, label)))
+            .collect(),
+    }
+}
+
+/// The screen space a screen is drawn in: the board's.
+pub(crate) fn screen_area(area: Rect) -> Rect {
+    panels(area).board
+}
+
 /// The buttons on screen and where each one is.
 pub(crate) fn buttons(app: &App, area: Rect) -> Vec<(Rect, Command, &'static str)> {
     let footer = panels(area).footer;
-    let shown: Vec<(Command, &'static str)> = BUTTONS
-        .iter()
-        .filter_map(|&command| label(app, command).map(|label| (command, label)))
-        .collect();
+    let shown = offered(app);
     let places = flow(shown.iter().map(|&(_, label)| label), footer.width);
     shown
         .into_iter()
@@ -128,7 +147,9 @@ pub(crate) fn button_at(app: &App, area: Rect, position: Position) -> Option<Com
 pub(crate) fn draw(app: &App, frame: &mut Frame<'_>, now: Instant) {
     let area = frame.area();
     let view = app.update().and_then(|update| update.board.as_ref());
-    if let Some((view, viewport)) = view.zip(app.viewport(area)) {
+    if app.overlay().is_some() {
+        screens::draw(app, screen_area(area), frame.buffer_mut());
+    } else if let Some((view, viewport)) = view.zip(app.viewport(area)) {
         let hinted = board::counterparts(view, app.cursor.selected);
         let highlights = Highlights {
             selected: Some(app.cursor.selected),
@@ -138,7 +159,12 @@ pub(crate) fn draw(app: &App, frame: &mut Frame<'_>, now: Instant) {
     }
     let lines = vec![
         Line::raw(status::game(app, app.elapsed(now))),
-        Line::raw(status::selection(app).unwrap_or_default()),
+        // A screen hides the board, so there is no cell to describe.
+        Line::raw(
+            status::selection(app)
+                .filter(|_| app.overlay().is_none())
+                .unwrap_or_default(),
+        ),
         Line::styled(
             app.message().unwrap_or_default(),
             Style::new().add_modifier(Modifier::BOLD),
@@ -198,17 +224,18 @@ mod tests {
         let shown = screen(&app, 80, 10);
 
         assert_eq!(
-            shown[5..],
+            shown[4..],
             [
                 "1:01 · 1 move · par 7",
                 "1,0: server, tee, open east, south, and west · live · unmarked",
                 "! scores are not being saved",
-                " u undo   p pause   z size   L lock tentative   T clear tentative",
-                " X clear marks   s snapshot   r record   q quit   Esc dismiss",
+                " n new   u undo   p pause   z size   L lock tentative   T clear tentative",
+                " X clear marks   s snapshot   r record   H scores   ? help   q quit",
+                " Esc dismiss",
             ]
         );
         assert!(
-            shown[..5].iter().any(|row| row.contains('\u{f048b}')),
+            shown[..4].iter().any(|row| row.contains('\u{f048b}')),
             "{shown:?}"
         );
     }
