@@ -243,6 +243,8 @@ No protocol message carries a time from a client, so a remote client cannot infl
 
 ### Starting a Game
 
+The source is checked before anything changes, so an unknown level, a bad code, or a bad snapshot is refused and the current game plays on. A snapshot needs no generation: it replaces the game at once, and the steps below about the worker do not apply.
+
 1. A request to start a game while another is unfinished is refused, unless the request explicitly says to discard it. Every frontend must therefore confirm with the player. An interactive or host session that holds the suspended slot restores its game, paused, as soon as it starts, so the same rule protects a suspended game. A session without the slot ignores it.
 2. The current game is paused, and generation runs on the worker. Until it finishes, updates show the status as generating, and start requests and game actions are refused as busy. Canceling and quitting are still accepted.
 3. On success, the new game replaces the old one. If the client has left in the meantime, the new game starts paused. On failure or cancellation, the old game remains, paused.
@@ -253,6 +255,8 @@ No protocol message carries a time from a client, so a remote client cannot infl
 The session grants control to one client at a time, as the PRD requires. An embedded frontend uses the same path as a remote one.
 
 Replies go through a bounded queue. State updates use a single slot that always holds the latest one, as they do for observers, so a briefly stalled client misses intermediate updates instead of falling behind. Both live in one small type, the `Outbox`: a mutex and condition variable around the queued replies and the latest update. Every client has one, whether embedded, remote, or observing. It exists because the standard library cannot wait on two channels at once. If the reply queue fills, the client is treated as lost: the session disconnects it and pauses the game. A stalled client can never block the session.
+
+The reply queue holds 64 messages, and a waiting reply is delivered before a waiting update. A second greeting, or a request before the greeting, ends the connection. An embedded client also disconnects by dropping either end.
 
 An embedded frontend that loses control this way opens a new connection and asks for it again once it recovers.
 
@@ -299,11 +303,14 @@ Messages are JSON, one per line. This can be inspected with ordinary tools and i
 ← {"type":"update","number":42,"status":"playing","moves":8,"elapsed_ms":15230,"board":{...}}
 ```
 
-- **The client speaks first.** Until a valid greeting arrives, the session sends nothing except a refusal that gives the reason.
+- **The client speaks first.** Until a valid greeting arrives, the session sends nothing except a `rejected` message that gives the reason and the supported version. The connection is then closed.
+- **Unknown keys in a client message are errors**, so a time, or a misspelled option, cannot be silently ignored.
+- **An accepted reply carries at most one extra key**, named for what it holds: `events`, `levels`, `scores`, or `snapshot`. A refused reply carries `refusal`, a word such as `"busy"` or an object such as `{"locked":{"x":2,"y":1}}`.
 - **Every request gets one reply**, either accepted or refused, matched by `id`. An `id` belongs to one connection and is not remembered afterward. If a connection is lost, the session does not resend replies or recognize a repeated `id`. A reconnecting client compares its last action with the next update, which carries the complete visible state (status, moves, annotations, and the board unless paused), and decides from that whether the action took effect before sending it again. Some actions cannot be told apart this way, such as pausing while already paused, and repeating them is harmless. An accepted reply lists the events it caused, and gives the number of the first update that includes its effect, because replies and updates travel separately.
 - **Snapshots are a request.** The reply contains the snapshot text, and the client decides where to save it. The request is refused whenever updates omit the board, which includes while generating.
 - **Updates carry the complete visible state** and a sequence number. All clients receive the same updates. While paused, the board is absent.
-- **The board is sent as rows of text**, using snapshot notation for pieces and parallel rows for liveness and annotations. This keeps large boards compact.
+- **The board is sent as rows of text**, using snapshot notation for pieces and parallel rows for liveness (`#` or `.`) and annotations (`L`, `?`, or `.`). This keeps large boards compact.
+- **The JSON form is fixed by golden tests** in `crates/netwalk-protocol/tests/golden.rs`.
 - **An incompatible protocol version is refused**, and the reply states the supported version.
 - **Incoming lines have a maximum length**, and the greeting has a deadline.
 
@@ -396,7 +403,9 @@ Locations follow the XDG conventions on both Linux and macOS:
 - **Only one session may use the suspended slot.** The first takes its lock and holds it. Later ones can play, but warn at startup that they cannot restore or suspend a game.
 - **Recordings are written one whole line at a time** as actions happen. The session applies an action, then writes its line straight to the file with no buffering that outlives the call, before it handles the next message. The write is the commit point: a program crash loses at most the one action that was being applied, and a recording that ends in a partial line is read up to the last whole line. A power failure could lose the last few lines, because the file is not synced after every action. Only actions that change the game are written, because refused attempts and no-ops leave the game as it was. Turning recording on partway through a game first writes the starting position and every action so far. If writing fails, recording stops with a warning and the game continues.
 
-Command-line options override the settings file, which overrides the defaults.
+Command-line options override the settings file, which overrides the defaults. The file has two keys: `player`, a name of 1 to 32 printable characters that defaults to the login name, and `record`, which defaults to `false`. Unknown keys are errors. A missing file means the defaults.
+
+A lock file has the data file's name with `.lock` appended. A replaced file is readable by its owner only.
 
 ### Custom Levels
 

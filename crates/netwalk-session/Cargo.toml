@@ -10,6 +10,11 @@ publish.workspace = true
 [dependencies]
 netwalk-core.workspace = true
 netwalk-protocol.workspace = true
+etcetera.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+tempfile.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true

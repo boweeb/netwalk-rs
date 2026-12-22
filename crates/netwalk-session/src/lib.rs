@@ -1,17 +1,24 @@
 //! The `NetWalk` session: it owns the game and serves its clients.
 //!
-//! So far this is the minimal session that scripts play inside: one thread,
-//! one inbox, a supplied clock, and the replay runner. Clients, storage, and
-//! sockets arrive in later steps.
+//! One thread owns the game and handles one message at a time. Embedded
+//! clients reach it through [`SessionHandle::connect`], and scripts through
+//! the replay runner. Sockets arrive in a later step.
 
+mod client;
 mod clock;
+mod generation;
+mod outbox;
 mod runner;
 mod script;
 mod session;
+mod settings;
+mod storage;
+mod translate;
 
+pub use client::{ClientReceiver, ClientSender, Disconnected};
 pub use clock::SuppliedClock;
 pub use runner::{Failure, FailureKind, RunError, Summary, run};
 pub use script::{LoadError, MAX_FILE_BYTES, Script, display_path, load_script};
-
-// Declares the dependency direction from the TDD until the first real use.
-use netwalk_protocol as _;
+pub use session::{SessionHandle, SessionLost, start};
+pub use settings::{Levels, Settings, SettingsError, load_levels, load_settings};
+pub use storage::{FileLock, Locations, replace_file};

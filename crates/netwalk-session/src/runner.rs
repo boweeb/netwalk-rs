@@ -105,7 +105,7 @@ pub struct Summary {
 pub fn run(replay: &Replay, start: &Snapshot) -> Result<Summary, RunError> {
     let game = start.into_game().map_err(RunError::BadStart)?;
     let mut cursor = game.elapsed();
-    let session = SessionHandle::spawn(game, start).map_err(|_| RunError::SessionLost)?;
+    let session = SessionHandle::playback(game, start).map_err(|_| RunError::SessionLost)?;
 
     let mut outcome = Ok(());
     for step in replay.steps() {
