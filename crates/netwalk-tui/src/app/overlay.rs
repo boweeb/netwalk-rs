@@ -8,6 +8,7 @@ use netwalk_protocol::{ClientMessage, ScoreEntry, StartSource, Status};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::layout::Position;
 use std::io;
+use std::time::Instant;
 
 /// The most that can be typed or pasted into a field.
 const MAX_ENTRY: usize = 1024;
@@ -155,9 +156,18 @@ impl App {
 
     /// Opens or closes screens as the session's state moves on. Says whether
     /// it did either.
-    pub(super) fn follow_status(&mut self, before: Option<Status>, now: Status) -> bool {
+    pub(super) fn follow_status(
+        &mut self,
+        before: Option<Status>,
+        now: Status,
+        at: Instant,
+    ) -> bool {
         if before == Some(now) {
             return false;
+        }
+        if now != Status::Won {
+            self.pulses.clear();
+            self.results_due = false;
         }
         match now {
             // Nothing to play, so offer something.
@@ -165,8 +175,11 @@ impl App {
                 self.choose();
                 true
             }
+            // A pulse crosses the board first, and then the results cover it.
             Status::Won => {
-                self.overlay = Some(Overlay::Results);
+                self.overlay = None;
+                self.pulses.launch(at);
+                self.results_due = true;
                 true
             }
             _ if self.overlay == Some(Overlay::Results) => {
@@ -241,13 +254,14 @@ impl App {
     }
 
     /// A key while typing, when letters are text and not commands.
-    pub(super) fn type_key(&mut self, key: KeyEvent) -> Effect {
+    pub(super) fn type_key(&mut self, key: KeyEvent, now: Instant) -> Effect {
         if key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
         {
             // Only Ctrl-C means anything, and it must still quit.
-            return crate::controls::command(key).map_or(Effect::NONE, |command| self.run(command));
+            return crate::controls::command(key)
+                .map_or(Effect::NONE, |command| self.run(command, now));
         }
         self.notice = None;
         let Some(Overlay::Entry { kind, text }) = &mut self.overlay else {
@@ -283,19 +297,24 @@ impl App {
     }
 
     /// Pointing selects a row of the list, and a click takes it.
-    pub(super) fn overlay_mouse(&mut self, kind: MouseEventKind, position: Position) -> Effect {
+    pub(super) fn overlay_mouse(
+        &mut self,
+        kind: MouseEventKind,
+        position: Position,
+        now: Instant,
+    ) -> Effect {
         if kind == MouseEventKind::Down(MouseButton::Left)
             && let Some(command) = view::button_at(self, self.area, position)
         {
             // While typing, the buttons stand for their keys.
             return match (&self.overlay, command) {
                 (Some(Overlay::Entry { .. }), Command::Enter) => {
-                    self.type_key(KeyEvent::from(KeyCode::Enter))
+                    self.type_key(KeyEvent::from(KeyCode::Enter), now)
                 }
                 (Some(Overlay::Entry { .. }), Command::Escape) => {
-                    self.type_key(KeyEvent::from(KeyCode::Esc))
+                    self.type_key(KeyEvent::from(KeyCode::Esc), now)
                 }
-                _ => self.run(command),
+                _ => self.run(command, now),
             };
         }
         let Some(Overlay::Choose { selected }) = self.overlay else {
@@ -327,7 +346,7 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{Event, MouseEvent};
-    use std::time::Instant;
+    use std::time::Duration;
 
     fn level(id: &str, name: &str) -> LevelInfo {
         LevelInfo {
@@ -398,7 +417,7 @@ mod tests {
     }
 
     fn press(app: &mut App, code: KeyCode) -> Effect {
-        app.input(&Event::Key(KeyEvent::from(code)))
+        app.input(&Event::Key(KeyEvent::from(code)), Instant::now())
     }
 
     fn sent(effect: Effect) -> ClientMessage {
@@ -433,12 +452,22 @@ mod tests {
             .find(|(_, line)| line.contains(text))
             .unwrap_or_else(|| panic!("no {text:?} in {shown:#?}"));
         let column = line[..line.find(text).unwrap()].chars().count();
-        app.input(&Event::Mouse(MouseEvent {
+        let press = Event::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column: u16::try_from(column).unwrap(),
             row: u16::try_from(row).unwrap(),
             modifiers: KeyModifiers::NONE,
-        }))
+        });
+        app.input(&press, Instant::now())
+    }
+
+    fn finish_pulses(app: &mut App) {
+        // As the loop does after a launch.
+        app.drawn(Instant::now());
+        let later = Instant::now() + Duration::from_secs(60);
+        assert!(app.tick(later).redraw);
+        app.drawn(later);
+        assert_eq!(app.next_tick(later), None, "nothing is moving");
     }
 
     fn start(source: StartSource, discard: bool, id: u64) -> ClientMessage {
@@ -629,6 +658,9 @@ mod tests {
             ..playing(Status::Won)
         };
         state(&mut app, won.clone());
+        // The pulse has the board to itself first.
+        assert_eq!(app.overlay(), None);
+        finish_pulses(&mut app);
 
         assert_eq!(
             screen(&app)[..9],
@@ -648,6 +680,40 @@ mod tests {
         assert_eq!(app.overlay(), None);
         // The same state again does not bring it back.
         state(&mut app, won);
+        assert_eq!(app.overlay(), None);
+    }
+
+    #[test]
+    fn selecting_a_piece_of_a_won_board_launches_a_pulse() {
+        let mut app = app();
+        state(&mut app, playing(Status::Playing));
+        state(&mut app, playing(Status::Won));
+        finish_pulses(&mut app);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.overlay(), None);
+
+        for code in [KeyCode::Enter, KeyCode::Char(' ')] {
+            assert_eq!(press(&mut app, code), Effect::REDRAW);
+            assert!(app.next_tick(Instant::now()).is_some(), "{code:?}");
+            app.pulses.clear();
+        }
+        // The results do not come back by themselves.
+        press(&mut app, KeyCode::Enter);
+        finish_pulses(&mut app);
+        assert_eq!(app.overlay(), None);
+    }
+
+    #[test]
+    fn opening_a_screen_during_the_pulse_drops_the_results() {
+        let mut app = app();
+        state(&mut app, playing(Status::Playing));
+        state(&mut app, playing(Status::Won));
+
+        press(&mut app, KeyCode::Char('?'));
+
+        assert_eq!(app.next_tick(Instant::now()), None);
+        press(&mut app, KeyCode::Esc);
+        app.tick(Instant::now());
         assert_eq!(app.overlay(), None);
     }
 

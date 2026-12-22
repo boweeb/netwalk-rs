@@ -105,6 +105,7 @@ fn compare(name: &str, expected: &str, actual: &str) {
 const HIGHLIGHTS: Highlights<'static> = Highlights {
     selected: Some((1, 1)),
     hinted: &[(0, 2), (4, 2), (0, 3)],
+    pulsing: &[],
 };
 
 #[test]
@@ -147,6 +148,7 @@ fn a_selected_tentative_cell_and_a_dead_single_sided_server_match() {
         let highlights = Highlights {
             selected: Some((2, 1)),
             hinted: &[],
+            pulsing: &[],
         };
         compare(name, expected, &picture(&drawn(&view, size, highlights)));
     }

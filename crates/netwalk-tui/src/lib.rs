@@ -13,6 +13,7 @@ mod board;
 mod controls;
 mod inbox;
 mod logging;
+mod pulse;
 mod screens;
 mod status;
 mod terminal;
@@ -179,7 +180,7 @@ fn play(
         let message = inbox.wait(app.next_tick(Instant::now()));
         let now = Instant::now();
         let effect = match message {
-            Some(Message::Input(event)) => app.input(&event),
+            Some(Message::Input(event)) => app.input(&event, now),
             Some(Message::InputFailed(error)) => return Err(error.into()),
             Some(Message::Server(message)) => app.server(message, now),
             Some(Message::Closed) => app.closed(),

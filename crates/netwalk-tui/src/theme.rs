@@ -32,6 +32,8 @@ pub(crate) enum Ink {
     Live,
     Server,
     Mark,
+    /// Whatever a pulse is passing.
+    Pulse,
 }
 
 /// What a background says.
@@ -74,6 +76,7 @@ const fn ink(ink: Ink) -> Shade {
         Ink::Live => shade(0xFF, 0xD8, 0x66, 221),
         Ink::Server => shade(0x78, 0xDC, 0xE8, 116),
         Ink::Mark => shade(0xFF, 0xF1, 0xF3, 255),
+        Ink::Pulse => shade(0xFF, 0xFF, 0xFF, 231),
     }
 }
 

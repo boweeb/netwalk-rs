@@ -191,6 +191,8 @@ pub(crate) fn counterparts(view: &BoardView, (x, y): At) -> Vec<At> {
 pub(crate) struct Highlights<'a> {
     pub(crate) selected: Option<At>,
     pub(crate) hinted: &'a [At],
+    /// The cells a pulse is on.
+    pub(crate) pulsing: &'a [At],
 }
 
 impl Highlights<'_> {
@@ -226,6 +228,7 @@ pub(crate) fn draw(
                 corner,
                 theme,
                 glow: highlights.glow(at),
+                pulsing: highlights.pulsing.contains(&at),
             };
             match viewport.size {
                 Size::Full => full(&mut cell, piece(view, at)),
@@ -241,12 +244,18 @@ struct Canvas<'a> {
     corner: Position,
     theme: Theme,
     glow: Glow,
+    pulsing: bool,
 }
 
 impl Canvas<'_> {
     fn put(&mut self, column: u16, row: u16, symbol: char, ink: Color, ground: Ground) {
         let position = Position::new(self.corner.x + column, self.corner.y + row);
         let ground = self.theme.ground(ground, self.glow);
+        let ink = if self.pulsing {
+            self.theme.ink(Ink::Pulse)
+        } else {
+            ink
+        };
         if let Some(cell) = self.buffer.cell_mut(position) {
             cell.reset();
             cell.set_char(symbol).set_fg(ink).set_bg(ground);

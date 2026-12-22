@@ -466,7 +466,7 @@ These are a starting point, defined in one table in the code.
 
 On a wrapping board the keyboard moves the selection across the edges. Ctrl-C quits like `q`. The status line answers a refused request until the next command, and then returns to the oldest warning not yet dismissed.
 
-After a win, selecting a piece with a click, Space, or Enter launches another pulse.
+After a win, selecting a piece with a click, Space, or Enter launches another pulse. The results screen waits for the first pulse to end, so that the pulse is seen.
 
 Choosing a game, confirming a replacement or an unsaved quit, results, high scores, and help are screens drawn over the board. A screen does not pause the game. A game is chosen from the list of levels, by typing a puzzle code, or by typing the path of a snapshot file. Without a game, the list opens by itself.
 

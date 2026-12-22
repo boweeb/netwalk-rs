@@ -151,9 +151,11 @@ pub(crate) fn draw(app: &App, frame: &mut Frame<'_>, now: Instant) {
         screens::draw(app, screen_area(area), frame.buffer_mut());
     } else if let Some((view, viewport)) = view.zip(app.viewport(area)) {
         let hinted = board::counterparts(view, app.cursor.selected);
+        let pulsing = app.pulses.lit(view, now);
         let highlights = Highlights {
             selected: Some(app.cursor.selected),
             hinted: &hinted,
+            pulsing: &pulsing,
         };
         board::draw(view, &viewport, highlights, app.theme, frame.buffer_mut());
     }
