@@ -1,8 +1,9 @@
 ---
+updated_date: '2026-12-22T00:04:46Z'
 id: decision-0022
 title: 'Terminal frontend: panics, reconnection, and logging failures'
 date: '2026-12-21T18:49:50Z'
-status: proposed
+status: accepted
 ---
 ## Context
 

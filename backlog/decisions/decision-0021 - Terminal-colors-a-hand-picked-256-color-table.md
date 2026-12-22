@@ -1,8 +1,9 @@
 ---
+updated_date: '2026-12-22T00:04:46Z'
 id: decision-0021
 title: 'Terminal colors: a hand-picked 256-color table'
 date: '2026-12-21T18:47:08Z'
-status: proposed
+status: accepted
 ---
 ## Context
 
