@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-20T19:25:56Z'
-updated_date: '2026-12-21T18:54:16Z'
+updated_date: '2026-12-22T00:29:01Z'
 labels:
   - effort
 dependencies:
@@ -25,8 +25,8 @@ Build step 4. The game becomes playable in a terminal, with progress and scores 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A person can choose a level, play it to a win, see the results, and find the score in the high scores
-- [ ] #2 Quitting partway and launching again restores the game, paused
+- [x] #1 A person can choose a level, play it to a win, see the results, and find the score in the high scores
+- [x] #2 Quitting partway and launching again restores the game, paused
 <!-- AC:END -->
 
 ## Definition of Done
@@ -93,4 +93,8 @@ Review of part B: the swallowed signal and the cleared write warning are fixed. 
 Subtasks .09, .10, and .11 are done. netwalk-tui draws the board and handles every board control against the protocol alone; netwalk-session gained save_snapshot. Decisions 0021 and 0022 are proposed. Interfaces for part D are in the notes of .09, .10, and .11.
 
 Review of part C: fixed a hang at full CPU when the terminal closed, updates undoing a wheel scroll, a panic report being overwritten, a second q hiding the quit answer, and Alt-C quitting. Left open: status lines are cut off instead of wrapped on narrow terminals; on a very short terminal the footer buttons crowd out the board; if the terminal hangs up without a SIGHUP while nothing is being drawn, the frontend does not notice.
+
+Review of part D and of the seams between parts: fixed custom level ids with capitals on the command line, a frontend panic skipping the save, snapshots and old codes not checked before start, a high score screen stuck on Loading, and an unreadable snapshot leaving no list. Left open: on short terminals help and the score table are cut off.
+
+PRs #8 to #11 are open. Sourcery review fixes for all four parts are new commits on jb/playable-version-d (#11), so no reviewed commit was rewritten. Merge the whole stack to get them. Not fixed, and worth revisiting with a socket transport: unbounded client inbox, canceled generation workers finishing one attempt, replies going ahead of updates, and the frontend trusting its session.
 <!-- SECTION:NOTES:END -->

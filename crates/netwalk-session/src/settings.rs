@@ -24,6 +24,24 @@ pub struct Settings {
     pub record: bool,
 }
 
+impl Settings {
+    /// Takes a name given on the command line, which the same rules apply to
+    /// as to the settings file.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the name cannot be used, and says why.
+    pub fn set_player(&mut self, name: String) -> Result<(), String> {
+        if !valid_name(&name) {
+            return Err(format!(
+                "a player name must be 1 to {MAX_NAME} printable characters"
+            ));
+        }
+        self.player = name;
+        Ok(())
+    }
+}
+
 impl Default for Settings {
     /// The login name, or `player`, and no recording.
     fn default() -> Settings {
@@ -65,15 +83,24 @@ impl std::error::Error for SettingsError {}
 fn valid_name(name: &str) -> bool {
     !name.trim().is_empty()
         && name.chars().count() <= MAX_NAME
-        && !name.chars().any(char::is_control)
+        && !name.chars().any(|c| c.is_control() || reorders_text(c))
 }
 
-/// Escapes control characters, so that a file's contents cannot drive the
-/// terminal that shows an error about it.
+/// Whether this changes the direction text is shown in, which would let a name
+/// disguise what surrounds it.
+fn reorders_text(c: char) -> bool {
+    matches!(
+        c,
+        '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Escapes control and direction characters, so that a file's contents cannot
+/// drive or disguise what the terminal shows of it.
 pub(crate) fn printable(text: &str) -> String {
     text.chars()
         .map(|c| {
-            if c.is_control() {
+            if c.is_control() || reorders_text(c) {
                 c.escape_default().to_string()
             } else {
                 c.to_string()
@@ -193,7 +220,8 @@ mod tests {
 
         let settings = load_settings(&dir.path().join("config.toml")).unwrap();
 
-        assert_eq!(settings, Settings::default());
+        let login = std::env::var("USER").ok().filter(|name| valid_name(name));
+        assert_eq!(settings.player, login.as_deref().unwrap_or("player"));
         assert!(!settings.record);
     }
 

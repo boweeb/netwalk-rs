@@ -3,15 +3,20 @@
 //! Nothing here touches the terminal or the session, so tests drive it with
 //! messages and look at what comes back.
 
+mod overlay;
+
+pub(crate) use overlay::{Kind, Overlay};
+
 use crate::Exit;
 use crate::board::{self, At, Size, Viewport};
 use crate::controls::{self, Command, Direction};
+use crate::pulse::Pulses;
 use crate::status;
 use crate::theme::Theme;
 use crate::view;
 use netwalk_protocol::{
-    Action as Move, BoardView, Cell, ClientMessage, Mark, PROTOCOL_VERSION, Payload, Rejection,
-    Role, ServerMessage, Status, Turn, Update,
+    Action as Move, BoardView, Cell, ClientMessage, LevelInfo, Mark, PROTOCOL_VERSION, Payload,
+    Refusal, Rejection, Role, ServerMessage, StartSource, Status, Turn, Update,
 };
 use ratatui::crossterm::event::{
     Event, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -28,6 +33,8 @@ pub(crate) enum Action {
     Send(ClientMessage),
     /// Keep this snapshot text.
     Save(String),
+    /// Read the snapshot in this file.
+    Load(String),
     Reconnect,
     Exit(Exit),
     Reject(Rejection),
@@ -100,11 +107,22 @@ pub(crate) struct App {
     requests: u64,
     /// The identifier of the quit request still unanswered.
     quitting: Option<u64>,
+    /// The screen drawn over the board.
+    overlay: Option<Overlay>,
+    /// The levels on offer, as the session listed them.
+    levels: Vec<LevelInfo>,
+    /// The start request still unanswered, kept to ask again with.
+    starting: Option<(u64, StartSource)>,
+    /// A game the host asked for, until it has been requested.
+    wanted: Option<StartSource>,
     pub(crate) theme: Theme,
     /// The whole terminal.
     area: Rect,
     pub(crate) cursor: Cursor,
     board: Option<Identity>,
+    pub(crate) pulses: Pulses,
+    /// The results wait for the first pulse of a win to end.
+    results_due: bool,
 }
 
 impl App {
@@ -121,6 +139,11 @@ impl App {
             theme,
             ..App::default()
         }
+    }
+
+    /// Asks for this game as soon as the session's state is known.
+    pub(crate) fn start_with(&mut self, source: Option<StartSource>) {
+        self.wanted = source;
     }
 
     /// Notes the size of the terminal, and keeps the selection in view.
@@ -148,14 +171,42 @@ impl App {
         }
     }
 
-    fn run(&mut self, command: Command) -> Effect {
+    fn run(&mut self, command: Command, now: Instant) -> Effect {
         // A new command makes the answer to the last one stale.
         let stale = command != Command::Escape
             && !matches!(command, Command::Select(_) | Command::Scroll(_))
             && self.notice.take().is_some();
-        let mut effect = self.perform(command);
+        let mut effect = if self.overlay.is_some() {
+            self.on_overlay(command)
+        } else if self.launches(command) {
+            self.pulses.launch(now);
+            Effect::REDRAW
+        } else {
+            self.perform(command)
+        };
+        if self.overlay.is_some() {
+            // The board is hidden, and the player has moved on.
+            self.pulses.clear();
+            self.results_due = false;
+        }
         effect.redraw |= stale;
         effect
+    }
+
+    /// Whether this selects a piece of a won board, which launches a pulse.
+    fn launches(&self, command: Command) -> bool {
+        matches!(
+            command,
+            Command::RotateLeft
+                | Command::RotateRight
+                | Command::ToggleLock
+                | Command::CycleMark
+                | Command::Enter
+        ) && self.status() == Status::Won
+            && self
+                .update()
+                .and_then(|update| update.board.as_ref())
+                .is_some_and(|view| board::piece(view, self.cursor.selected).sides != 0)
     }
 
     /// Only sends what the player asked for. The session decides whether it
@@ -197,6 +248,10 @@ impl App {
                 let on = !self.update().is_some_and(|update| update.recording);
                 self.request(|id| ClientMessage::Recording { id, on })
             }
+            Command::NewGame => self.choose(),
+            Command::Scores => self.show_scores(),
+            Command::Help => self.show(Overlay::Help),
+            Command::Enter | Command::Yes => Effect::NONE,
             Command::Escape => self.escape(),
             Command::Quit => self.quit(),
         }
@@ -269,8 +324,11 @@ impl App {
         }
     }
 
-    fn mouse(&mut self, mouse: MouseEvent) -> Effect {
+    fn mouse(&mut self, mouse: MouseEvent, now: Instant) -> Effect {
         let position = Position::new(mouse.column, mouse.row);
+        if self.overlay.is_some() {
+            return self.overlay_mouse(mouse.kind, position, now);
+        }
         let sideways = mouse.modifiers.contains(KeyModifiers::SHIFT);
         let wheel = |plain, shifted| Command::Scroll(if sideways { shifted } else { plain });
         let click = match mouse.kind {
@@ -280,29 +338,32 @@ impl App {
                     action: None,
                 };
             }
-            MouseEventKind::ScrollUp => return self.run(wheel(Direction::Up, Direction::Left)),
-            MouseEventKind::ScrollDown => {
-                return self.run(wheel(Direction::Down, Direction::Right));
+            MouseEventKind::ScrollUp => {
+                return self.run(wheel(Direction::Up, Direction::Left), now);
             }
-            MouseEventKind::ScrollLeft => return self.run(Command::Scroll(Direction::Left)),
-            MouseEventKind::ScrollRight => return self.run(Command::Scroll(Direction::Right)),
+            MouseEventKind::ScrollDown => {
+                return self.run(wheel(Direction::Down, Direction::Right), now);
+            }
+            MouseEventKind::ScrollLeft => return self.run(Command::Scroll(Direction::Left), now),
+            MouseEventKind::ScrollRight => return self.run(Command::Scroll(Direction::Right), now),
             MouseEventKind::Down(button) => button,
             MouseEventKind::Up(_) => return Effect::NONE,
         };
         if click == MouseButton::Left
             && let Some(command) = view::button_at(self, self.area, position)
         {
-            return self.run(command);
+            return self.run(command, now);
         }
         let (on_cell, moved) = self.point(position);
         if !on_cell {
             return Effect::NONE;
         }
-        let mut effect = self.run(match click {
+        let command = match click {
             MouseButton::Left => Command::RotateLeft,
             MouseButton::Right => Command::RotateRight,
             MouseButton::Middle => Command::CycleMark,
-        });
+        };
+        let mut effect = self.run(command, now);
         effect.redraw |= moved;
         effect
     }
@@ -324,6 +385,7 @@ impl App {
                 (true, at) => at,
             }
         };
+        let before = (self.cursor.selected, self.cursor.offset);
         let (x, y) = self.cursor.selected;
         self.cursor.selected = match direction {
             Direction::Up => (x, along(y, false, height)),
@@ -332,7 +394,10 @@ impl App {
             Direction::Right => (along(x, true, width), y),
         };
         self.follow();
-        Effect::REDRAW
+        Effect {
+            redraw: (self.cursor.selected, self.cursor.offset) != before,
+            action: None,
+        }
     }
 
     fn switch_size(&mut self) -> Effect {
@@ -403,10 +468,21 @@ impl App {
     /// Notes that the screen now shows the state as of `now`.
     pub(crate) fn drawn(&mut self, now: Instant) {
         self.shown_seconds = self.elapsed(now).map(|elapsed| elapsed.as_secs());
+        self.pulses.drawn(now);
     }
 
-    /// How long until the visible clock changes, if it is going to.
+    /// How long until the screen changes by itself, if it is going to.
     pub(crate) fn next_tick(&self, now: Instant) -> Option<Duration> {
+        let frame = self
+            .pulses
+            .is_moving()
+            .then(|| self.pulses.next_frame(now))
+            .flatten();
+        self.next_second(now).into_iter().chain(frame).min()
+    }
+
+    /// How long until the visible clock changes, while it is running.
+    fn next_second(&self, now: Instant) -> Option<Duration> {
         if !self.update()?.clock_running {
             return None;
         }
@@ -419,20 +495,36 @@ impl App {
     }
 
     /// Nothing arrived in the time [`App::next_tick`] gave.
-    pub(crate) fn tick(&self, now: Instant) -> Effect {
+    pub(crate) fn tick(&mut self, now: Instant) -> Effect {
         let seconds = self.elapsed(now).map(|elapsed| elapsed.as_secs());
+        let mut redraw = seconds != self.shown_seconds;
+        if let Some(view) = self
+            .update
+            .as_ref()
+            .and_then(|(update, _)| update.board.as_ref())
+        {
+            redraw |= self.pulses.advance(view, now);
+        }
+        if !self.pulses.is_moving() && std::mem::take(&mut self.results_due) {
+            self.overlay = Some(Overlay::Results);
+            redraw = true;
+        }
         Effect {
-            redraw: seconds != self.shown_seconds,
+            redraw,
             action: None,
         }
     }
 
-    pub(crate) fn input(&mut self, event: &Event) -> Effect {
+    pub(crate) fn input(&mut self, event: &Event, now: Instant) -> Effect {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
-                controls::command(*key).map_or(Effect::NONE, |command| self.run(command))
+                if matches!(self.overlay, Some(Overlay::Entry { .. })) {
+                    self.type_key(*key, now)
+                } else {
+                    controls::command(*key).map_or(Effect::NONE, |command| self.run(command, now))
+                }
             }
-            Event::Mouse(mouse) => self.mouse(*mouse),
+            Event::Mouse(mouse) => self.mouse(*mouse, now),
             Event::Resize(width, height) => {
                 self.resize(*width, *height);
                 Effect::REDRAW
@@ -455,7 +547,7 @@ impl App {
         match message {
             ServerMessage::Welcome { .. } => {
                 self.welcomed = true;
-                Effect::NONE
+                self.request(|id| ClientMessage::Levels { id })
             }
             ServerMessage::Rejected { reason, .. } => Effect::action(Action::Reject(reason)),
             ServerMessage::Accepted { id, .. } if self.quitting == Some(id) => {
@@ -465,14 +557,43 @@ impl App {
                 payload: Some(Payload::Snapshot(text)),
                 ..
             } => Effect::action(Action::Save(text)),
+            ServerMessage::Accepted {
+                payload: Some(Payload::Levels(levels)),
+                ..
+            } => {
+                self.levels = levels;
+                Effect::REDRAW
+            }
+            ServerMessage::Accepted {
+                id,
+                payload: Some(Payload::Scores(entries)),
+                ..
+            } => self.scored(id, entries),
+            ServerMessage::Accepted { id, .. } if self.start_answered(id).is_some() => {
+                Effect::REDRAW
+            }
             ServerMessage::Accepted { .. } => Effect::NONE,
             ServerMessage::Refused { id, refusal } => {
                 let why = status::refusal(&refusal);
                 if self.quitting == Some(id) {
                     self.quitting = None;
                     self.notice(format!("not quitting: {why}"));
-                } else {
+                    self.overlay = Some(Overlay::Discard);
+                } else if self.abandon_scores(Some(id)) {
                     self.notice = Some(why);
+                } else {
+                    match self.start_answered(id) {
+                        Some(source) if refusal == Refusal::UnfinishedGame => {
+                            self.overlay = Some(Overlay::Replace(source));
+                        }
+                        refused => {
+                            self.notice = Some(why);
+                            // With nothing to play, offer the list again.
+                            if refused.is_some() && self.status() == Status::NoGame {
+                                self.choose();
+                            }
+                        }
+                    }
                 }
                 Effect::REDRAW
             }
@@ -502,7 +623,16 @@ impl App {
         // selection, so that an update leaves a wheel scroll alone.
         let appeared =
             update.board.is_some() && self.update().is_none_or(|old| old.board.is_none());
+        let before = self.update().map(|old| old.status);
+        let status = update.status;
         self.update = Some((update, now));
+        // Asked for before the screens follow, so that the list of levels
+        // does not open in front of it.
+        let wanted = self
+            .wanted
+            .take()
+            .map(|source| self.start_message(source, false));
+        let screened = self.follow_status(before, status, now);
         if let Some((identity, server)) = started {
             self.board = Some(identity);
             self.cursor.selected = (server.x, server.y);
@@ -514,8 +644,8 @@ impl App {
         }
         let seconds = self.elapsed(now).map(|elapsed| elapsed.as_secs());
         Effect {
-            redraw: !same || seconds != self.shown_seconds,
-            action: None,
+            redraw: screened || !same || seconds != self.shown_seconds,
+            action: wanted.map(Action::Send),
         }
     }
 
@@ -527,6 +657,9 @@ impl App {
         }
         tracing::warn!("the connection closed; connecting again");
         self.quitting = None;
+        self.starting = None;
+        // The answer to a table asked for is lost with the connection.
+        self.abandon_scores(None);
         Effect::action(Action::Reconnect)
     }
 
@@ -602,7 +735,7 @@ pub(crate) mod tests {
     #[test]
     fn quitting_waits_for_the_session_to_agree() {
         let mut app = App::default();
-        let effect = app.input(&key(KeyCode::Char('q')));
+        let effect = app.input(&key(KeyCode::Char('q')), Instant::now());
         assert_eq!(
             effect.action,
             Some(Action::Send(ClientMessage::Quit {
@@ -626,7 +759,7 @@ pub(crate) mod tests {
         let interrupt = Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
 
         assert!(matches!(
-            app.input(&interrupt).action,
+            app.input(&interrupt, Instant::now()).action,
             Some(Action::Send(ClientMessage::Quit { .. }))
         ));
     }
@@ -647,7 +780,7 @@ pub(crate) mod tests {
     }
 
     fn press(app: &mut App, code: KeyCode) -> Effect {
-        app.input(&key(code))
+        app.input(&key(code), Instant::now())
     }
 
     #[test]
@@ -707,9 +840,9 @@ pub(crate) mod tests {
     #[test]
     fn the_view_follows_the_selection_and_the_size_switches() {
         let mut app = App::default();
-        // The board gets 30 columns by 7 rows, above the status and six rows
+        // The board gets 30 columns by 7 rows, above the status and seven rows
         // of buttons.
-        app.resize(30, 16);
+        app.resize(30, 17);
         receive(&mut app, game(20, 20, false), Instant::now());
 
         for _ in 0..15 {
@@ -773,12 +906,15 @@ pub(crate) mod tests {
 
     fn click(app: &mut App, button: MouseButton, at: At) -> Effect {
         let (column, row) = over(app, at);
-        app.input(&mouse(
-            MouseEventKind::Down(button),
-            column,
-            row,
-            KeyModifiers::NONE,
-        ))
+        app.input(
+            &mouse(
+                MouseEventKind::Down(button),
+                column,
+                row,
+                KeyModifiers::NONE,
+            ),
+            Instant::now(),
+        )
     }
 
     #[test]
@@ -858,11 +994,11 @@ pub(crate) mod tests {
         let (column, row) = over(&app, (2, 2));
         let moved = mouse(MouseEventKind::Moved, column, row, KeyModifiers::NONE);
 
-        assert_eq!(app.input(&moved), Effect::REDRAW);
+        assert_eq!(app.input(&moved, Instant::now()), Effect::REDRAW);
         assert_eq!(app.cursor.selected, (2, 2));
-        assert_eq!(app.input(&moved), Effect::NONE);
+        assert_eq!(app.input(&moved, Instant::now()), Effect::NONE);
         let outside = mouse(MouseEventKind::Moved, 0, 0, KeyModifiers::NONE);
-        assert_eq!(app.input(&outside), Effect::NONE);
+        assert_eq!(app.input(&outside, Instant::now()), Effect::NONE);
         assert_eq!(app.cursor.selected, (2, 2));
     }
 
@@ -872,7 +1008,9 @@ pub(crate) mod tests {
         app.resize(30, 16);
         receive(&mut app, game(20, 20, false), Instant::now());
         let start = app.viewport(app.area).unwrap().offset;
-        let wheel = |app: &mut App, kind, modifiers| app.input(&mouse(kind, 0, 0, modifiers));
+        let wheel = |app: &mut App, kind, modifiers| {
+            app.input(&mouse(kind, 0, 0, modifiers), Instant::now())
+        };
 
         assert!(wheel(&mut app, MouseEventKind::ScrollDown, KeyModifiers::NONE).redraw);
         assert!(wheel(&mut app, MouseEventKind::ScrollDown, KeyModifiers::SHIFT).redraw);
@@ -894,7 +1032,10 @@ pub(crate) mod tests {
         let now = Instant::now();
         receive(&mut app, game(20, 20, false), now);
         for _ in 0..5 {
-            app.input(&mouse(MouseEventKind::ScrollDown, 0, 0, KeyModifiers::NONE));
+            app.input(
+                &mouse(MouseEventKind::ScrollDown, 0, 0, KeyModifiers::NONE),
+                Instant::now(),
+            );
         }
         let scrolled = app.cursor.offset;
         assert!(
@@ -924,12 +1065,15 @@ pub(crate) mod tests {
         let places = view::buttons(&app, app.area);
         let mut find = |command: Command| {
             let (place, ..) = places.iter().find(|(_, c, _)| *c == command).unwrap();
-            app.input(&mouse(
-                MouseEventKind::Down(MouseButton::Left),
-                place.x,
-                place.y,
-                KeyModifiers::NONE,
-            ))
+            app.input(
+                &mouse(
+                    MouseEventKind::Down(MouseButton::Left),
+                    place.x,
+                    place.y,
+                    KeyModifiers::NONE,
+                ),
+                Instant::now(),
+            )
         };
 
         assert_eq!(sent(find(Command::Undo)), Move::Undo);
@@ -1025,7 +1169,10 @@ pub(crate) mod tests {
             protocol: PROTOCOL_VERSION,
             session: "s".to_string(),
         };
-        app.server(welcome, Instant::now());
+        assert!(matches!(
+            request(app.server(welcome, Instant::now())),
+            ClientMessage::Levels { .. }
+        ));
 
         assert_eq!(app.closed().action, Some(Action::Reconnect));
         // The new connection closes without a welcome.

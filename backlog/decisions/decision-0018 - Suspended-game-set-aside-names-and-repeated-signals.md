@@ -1,9 +1,9 @@
 ---
-updated_date: '2026-12-21T18:22:37Z'
+updated_date: '2026-12-22T00:04:45Z'
 id: decision-0018
 title: 'Suspended game: set-aside names and repeated signals'
 date: '2026-12-21T18:16:16Z'
-status: proposed
+status: accepted
 ---
 ## Context
 

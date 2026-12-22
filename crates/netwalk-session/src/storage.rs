@@ -2,6 +2,7 @@
 //!
 //! Settings, scores, and suspended games share these rules.
 
+use crate::script::MAX_FILE_BYTES;
 use etcetera::HomeDirError;
 use etcetera::base_strategy::{BaseStrategy, Xdg};
 use std::ffi::OsString;
@@ -118,7 +119,8 @@ pub(crate) fn read_limited(path: &Path, limit: u64) -> Result<String, ReadError>
 ///
 /// # Errors
 ///
-/// Fails when any step does. The old file is then untouched.
+/// Fails when any step does. The old file is then untouched, unless only the
+/// last step failed, which is making the replacement survive a power loss.
 pub fn replace_file(path: &Path, contents: &[u8]) -> io::Result<()> {
     let directory = parent(path)?;
     fs::create_dir_all(directory)?;
@@ -127,13 +129,46 @@ pub fn replace_file(path: &Path, contents: &[u8]) -> io::Result<()> {
     temporary.write_all(contents)?;
     temporary.as_file().sync_all()?;
     temporary.persist(path).map_err(|error| error.error)?;
-    Ok(())
+    sync_directory(directory)
+}
+
+/// Flushes a directory, because a rename is not durable until it is.
+fn sync_directory(directory: &Path) -> io::Result<()> {
+    match File::open(directory)?.sync_all() {
+        // Some network filesystems cannot, and the file is already in place.
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        }
+        result => result,
+    }
 }
 
 fn parent(path: &Path) -> io::Result<&Path> {
     path.parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
+        // A bare file name is in the current directory.
+        .map(|parent| {
+            if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            }
+        })
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path has no directory"))
+}
+
+/// Refuses to write what [`read_limited`] would later refuse to read.
+pub(crate) fn check_size(bytes: u64) -> io::Result<()> {
+    if bytes > MAX_FILE_BYTES {
+        return Err(io::Error::other(format!(
+            "it would be larger than {MAX_FILE_BYTES} bytes"
+        )));
+    }
+    Ok(())
 }
 
 /// Writes a new file in this directory, named by the UTC date and time and
@@ -153,7 +188,10 @@ pub(crate) fn create_dated(
     let mut number = 1u32;
     loop {
         match temporary.persist_noclobber(&path) {
-            Ok(file) => return Ok((file, path)),
+            Ok(file) => {
+                sync_directory(directory)?;
+                return Ok((file, path));
+            }
             // Another was made within the same second.
             Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
                 temporary = error.file;
@@ -173,6 +211,25 @@ pub(crate) fn create_dated(
 pub fn save_snapshot(locations: &Locations, text: &str) -> io::Result<PathBuf> {
     let directory = locations.snapshots_dir();
     create_dated(&directory, "snapshot", SystemTime::now(), text.as_bytes()).map(|(_, path)| path)
+}
+
+/// Reads snapshot text from a file the player named.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read, is not text, or is too large to be a
+/// snapshot.
+pub fn load_snapshot(path: &Path) -> io::Result<String> {
+    // Opening a pipe or a device could wait for ever.
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::Error::other("it is not a file"));
+    }
+    read_limited(path, MAX_FILE_BYTES).map_err(|error| match error {
+        ReadError::Io(error) => error,
+        ReadError::TooLarge => {
+            io::Error::other(format!("it is larger than {MAX_FILE_BYTES} bytes"))
+        }
+    })
 }
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
@@ -284,6 +341,19 @@ mod tests {
         assert_eq!(found.suspended_file(), state.join("suspended.replay"));
         assert_eq!(found.recordings_dir(), state.join("recordings"));
         assert_eq!(found.log_dir(), state);
+    }
+
+    #[test]
+    fn a_bare_file_name_is_in_the_current_directory() {
+        assert_eq!(parent(Path::new("file")).unwrap(), Path::new("."));
+        assert_eq!(parent(Path::new("a/file")).unwrap(), Path::new("a"));
+        assert!(parent(Path::new("/")).is_err());
+    }
+
+    #[test]
+    fn nothing_too_large_to_read_is_written() {
+        assert!(check_size(MAX_FILE_BYTES).is_ok());
+        assert!(check_size(MAX_FILE_BYTES + 1).is_err());
     }
 
     #[test]

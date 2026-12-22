@@ -32,13 +32,22 @@ pub(crate) enum Command {
     SwitchSize,
     Snapshot,
     Record,
-    /// Cancel a generation, or dismiss what the status line says.
+    NewGame,
+    Scores,
+    Help,
+    /// Choose what a screen has selected.
+    Enter,
+    /// Agree to what a screen asks.
+    Yes,
+    /// Cancel a generation, close a screen, or dismiss what the status line
+    /// says.
     Escape,
     Quit,
 }
 
 /// The footer's buttons, in order. The view labels them by the state.
 pub(crate) const BUTTONS: &[Command] = &[
+    Command::NewGame,
     Command::Undo,
     Command::Pause,
     Command::SwitchSize,
@@ -47,6 +56,8 @@ pub(crate) const BUTTONS: &[Command] = &[
     Command::ClearMarks,
     Command::Snapshot,
     Command::Record,
+    Command::Scores,
+    Command::Help,
     Command::Quit,
     Command::Escape,
 ];
@@ -73,6 +84,11 @@ const KEYS: &[(KeyCode, Command)] = &[
     (KeyCode::Char('z'), Command::SwitchSize),
     (KeyCode::Char('s'), Command::Snapshot),
     (KeyCode::Char('r'), Command::Record),
+    (KeyCode::Char('n'), Command::NewGame),
+    (KeyCode::Char('H'), Command::Scores),
+    (KeyCode::Char('?'), Command::Help),
+    (KeyCode::Enter, Command::Enter),
+    (KeyCode::Char('y'), Command::Yes),
     (KeyCode::Esc, Command::Escape),
     (KeyCode::Char('q'), Command::Quit),
 ];

@@ -548,7 +548,8 @@ impl Session {
             // Reading does not show that writing works again, so a failed
             // write has a warning that only a later write removes.
             Err(why) => {
-                if scores::check(path).is_ok() {
+                // A held lock would only be waited for again.
+                if why == scores::HELD || scores::check(path).is_ok() {
                     self.unwritten_warning = Some(not_saved(&why));
                 } else {
                     self.scores_warning = Some(not_saved(&why));

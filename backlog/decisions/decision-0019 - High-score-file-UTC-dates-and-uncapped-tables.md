@@ -1,8 +1,9 @@
 ---
+updated_date: '2026-12-22T00:04:45Z'
 id: decision-0019
 title: 'High score file: UTC dates and uncapped tables'
 date: '2026-12-21T18:18:16Z'
-status: proposed
+status: accepted
 ---
 ## Context
 

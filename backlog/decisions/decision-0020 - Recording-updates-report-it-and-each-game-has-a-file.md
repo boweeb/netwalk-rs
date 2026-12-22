@@ -1,8 +1,9 @@
 ---
+updated_date: '2026-12-22T00:04:45Z'
 id: decision-0020
 title: 'Recording: updates report it, and each game has a file'
 date: '2026-12-21T18:20:12Z'
-status: proposed
+status: accepted
 ---
 ## Context
 

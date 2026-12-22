@@ -7,7 +7,7 @@
 use crate::recording;
 use crate::script::{MAX_FILE_BYTES, display_path};
 use crate::session::Current;
-use crate::storage::{FileLock, ReadError, read_limited, replace_file};
+use crate::storage::{FileLock, ReadError, check_size, read_limited, replace_file};
 use netwalk_core::{Action, Level, Origin, PlayTime, Replay, Start, StepKind, TimedAction};
 use netwalk_protocol::LevelRef;
 use std::ffi::OsString;
@@ -101,7 +101,9 @@ impl Slot {
                 let replay = recording::replay(game)
                     .map_err(|error| failed(&error))?
                     .with_elapsed(elapsed);
-                replace_file(path, replay.to_string().as_bytes()).map_err(|error| failed(&error))
+                let text = replay.to_string();
+                check_size(text.len() as u64).map_err(|error| failed(&error))?;
+                replace_file(path, text.as_bytes()).map_err(|error| failed(&error))
             }
         }
     }

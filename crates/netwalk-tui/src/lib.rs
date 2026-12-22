@@ -13,6 +13,8 @@ mod board;
 mod controls;
 mod inbox;
 mod logging;
+mod pulse;
+mod screens;
 mod status;
 mod terminal;
 mod theme;
@@ -20,7 +22,7 @@ mod view;
 
 use app::App;
 use inbox::{Inbox, Message};
-use netwalk_protocol::{ClientMessage, Rejection, ServerMessage};
+use netwalk_protocol::{ClientMessage, Rejection, ServerMessage, StartSource};
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
@@ -46,6 +48,9 @@ impl fmt::Debug for Connection {
 /// Keeps snapshot text the player asked to save, and says where it went.
 pub type SaveSnapshot = Box<dyn FnMut(&str) -> io::Result<PathBuf>>;
 
+/// Reads the snapshot text in a file the player named.
+pub type LoadSnapshot = Box<dyn FnMut(&str) -> io::Result<String>>;
+
 /// What the host gives the frontend.
 pub struct Options {
     /// Opens a connection to the session. It is called again when a
@@ -53,6 +58,11 @@ pub struct Options {
     pub connect: Box<dyn FnMut() -> Connection>,
     /// Called when the player saves a snapshot.
     pub save_snapshot: SaveSnapshot,
+    /// Called when the player starts from a snapshot file.
+    pub load_snapshot: LoadSnapshot,
+    /// A game to start once the session has said where it stands. Replacing
+    /// an unfinished game asks the player first.
+    pub start: Option<StartSource>,
     /// Where to write `netwalk.log`. Nothing is logged without it, because
     /// standard error would corrupt the display.
     pub log_dir: Option<PathBuf>,
@@ -121,11 +131,14 @@ impl From<io::Error> for Error {
 pub fn run(options: Options) -> Result<Exit, Error> {
     let Options {
         mut connect,
-        mut save_snapshot,
+        save_snapshot,
+        load_snapshot,
+        start,
         log_dir,
     } = options;
     let colorterm = std::env::var("COLORTERM").ok();
     let mut app = App::new(Theme::new(Depth::detect(colorterm.as_deref())));
+    app.start_with(start);
     if let Some(directory) = log_dir
         && let Err(error) = logging::to_file(&directory)
     {
@@ -133,7 +146,11 @@ pub fn run(options: Options) -> Result<Exit, Error> {
         app.notice(format!("not logging: {error}"));
     }
     let mut screen = Screen::open()?;
-    let outcome = play(&mut app, &mut screen, &mut connect, &mut save_snapshot);
+    let mut files = Files {
+        save_snapshot,
+        load_snapshot,
+    };
+    let outcome = play(&mut app, &mut screen, &mut connect, &mut files);
     screen.close();
     if let Err(error) = &outcome {
         tracing::error!("{error}");
@@ -141,12 +158,18 @@ pub fn run(options: Options) -> Result<Exit, Error> {
     outcome
 }
 
+/// What the host does with files for the frontend.
+struct Files {
+    save_snapshot: SaveSnapshot,
+    load_snapshot: LoadSnapshot,
+}
+
 /// The loop: draw when something changed, then wait for the next message.
 fn play(
     app: &mut App,
     screen: &mut Screen,
     connect: &mut dyn FnMut() -> Connection,
-    save_snapshot: &mut dyn FnMut(&str) -> io::Result<PathBuf>,
+    files: &mut Files,
 ) -> Result<Exit, Error> {
     let inbox = Inbox::new()?;
     let mut connection = open(&inbox, connect)?;
@@ -162,7 +185,7 @@ fn play(
         let message = inbox.wait(app.next_tick(Instant::now()));
         let now = Instant::now();
         let effect = match message {
-            Some(Message::Input(event)) => app.input(&event),
+            Some(Message::Input(event)) => app.input(&event, now),
             Some(Message::InputFailed(error)) => return Err(error.into()),
             Some(Message::Server(message)) => app.server(message, now),
             Some(Message::Closed) => app.closed(),
@@ -176,7 +199,13 @@ fn play(
                 let _ = (connection.send)(message);
             }
             Some(app::Action::Save(text)) => {
-                app.saved(save_snapshot(&text));
+                app.saved((files.save_snapshot)(&text));
+                changed = true;
+            }
+            Some(app::Action::Load(path)) => {
+                if let Some(message) = app.loaded((files.load_snapshot)(&path)) {
+                    let _ = (connection.send)(message);
+                }
                 changed = true;
             }
             Some(app::Action::Reconnect) => connection = open(&inbox, connect)?,
